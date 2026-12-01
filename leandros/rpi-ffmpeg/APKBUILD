@@ -72,7 +72,7 @@ libs() {
 	depends=""
 	provider_priority=100
 	replaces="ffmpeg8-libavcodec ffmpeg8-libavdevice ffmpeg8-libavfilter ffmpeg8-libavformat ffmpeg8-libavutil ffmpeg8-libswresample ffmpeg8-libswscale"
-	amove 'usr/lib/lib*.so.*'
+	amove usr/lib/lib*.so.*
 }
 
 tools() {
