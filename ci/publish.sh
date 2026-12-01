@@ -18,7 +18,9 @@ for a in $(ls /w/in | grep -v '^distfiles$'); do
       curl -fsSL -o "$D/$f" "$PAGES_URL/edge/leandros/$a/$f"
     done
   fi
-  cp /w/in/"$a"/*.apk "$D/"
+  # a published name-version is immutable (LeandrOS locks pin its sha256; CI rebuilds every package on every push and the
+  # rebuild is not bit-identical): keep the live file, add only versions that are not published yet
+  for f in /w/in/"$a"/*.apk; do [ -e "$D/$(basename "$f")" ] || cp "$f" "$D/"; done
   cd "$D"
   # prune: newest $KEEP versions per package
   apk index -q -o /tmp/unsigned.tar.gz ./*.apk
