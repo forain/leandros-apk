@@ -1,0 +1,44 @@
+# leandros-apk
+
+Signed [Alpine](https://alpinelinux.org) APK repository with the custom packages for LeandrOS. Packages are built
+in `alpine:edge` containers on GitHub Actions (x86_64 and aarch64, native runners) and published to GitHub Pages.
+Package names never reuse an Alpine name.
+
+Repository line: `https://forain.github.io/leandros-apk/edge/leandros`
+
+## Packages
+
+| package | what |
+|---|---|
+| `rpi-ffmpeg` (+ `-libs`, `-tools`, `-dev`) | FFmpeg 8.1 with the Raspberry Pi V4L2-request HEVC hwaccel and SAND formats (jc-kynesim/rpi-ffmpeg), sonames libavcodec.so.62 etc. |
+
+`rpi-ffmpeg-libs` replaces Alpine's `ffmpeg8-lib*` files and has a higher provider priority; install it
+explicitly (`apk add rpi-ffmpeg-libs`) to select it.
+
+## Use on Alpine / LeandrOS
+
+```sh
+wget -O /etc/apk/keys/leandros-apk-20261201.rsa.pub \
+  https://forain.github.io/leandros-apk/keys/leandros-apk-20261201.rsa.pub
+echo https://forain.github.io/leandros-apk/edge/leandros >> /etc/apk/repositories
+apk update && apk add rpi-ffmpeg-libs rpi-ffmpeg-tools
+```
+
+Public keys are in `keys/` (and at `/keys/` on the Pages site). The key file name must stay as is: apk matches
+signatures by it.
+
+## Layout and CI
+
+- `leandros/<pkg>/APKBUILD`: aports-like recipes.
+- `ci/build.sh`, `ci/publish.sh`: run inside `alpine:edge@<digest>` (`ci/ALPINE_DIGEST`).
+- `.github/workflows/build.yml`: PRs build with a throwaway key; pushes to `main` build with the real key (GitHub
+  Environment `publish`, main only), then assemble the signed index per arch and deploy to Pages. Source tarballs
+  are archived in the Release `distfiles`.
+- Only `actions/*` actions, pinned by commit SHA, kept current by Dependabot.
+
+Add a package: create `leandros/<name>/APKBUILD` (with `sha512sums`), open a PR, merge after CI is green.
+
+## Licenses and source
+
+Recipes: MIT (LICENSE). Packaged software keeps its own license; see [SOURCES.md](SOURCES.md) for source availability
+(GPL).

@@ -1,0 +1,44 @@
+#!/bin/sh
+# ci/build.sh <pkg> -- runs INSIDE alpine:edge with the repo mounted at /w.
+# Builds leandros/<pkg> with abuild and leaves the signed packages in /w/out/<arch>/ and sources in /w/out/distfiles/.
+# Signing key: $ABUILD_PRIVKEY (PEM content) named $ABUILD_KEYNAME for the real publish build, else a throwaway key.
+set -eu
+PKG="${1:?usage: build.sh <pkg>}"
+apk add -q alpine-sdk openssl
+ARCH="$(apk --print-arch)"
+grep -q "^arch=.*\\b$ARCH\\b" "/w/leandros/$PKG/APKBUILD" || { echo "$PKG does not build for $ARCH; skipping"; exit 0; }
+mkdir -p /root/.abuild
+if [ -n "${ABUILD_PRIVKEY:-}" ]; then
+  KEYNAME="${ABUILD_KEYNAME:?ABUILD_KEYNAME required with ABUILD_PRIVKEY}"
+  (umask 077; printf '%s\n' "$ABUILD_PRIVKEY" > "/root/.abuild/$KEYNAME")
+else
+  KEYNAME="throwaway-$ARCH.rsa"
+  (umask 077; openssl genrsa -out "/root/.abuild/$KEYNAME" 4096 2>/dev/null)
+fi
+openssl rsa -in "/root/.abuild/$KEYNAME" -pubout -out "/root/.abuild/$KEYNAME.pub" 2>/dev/null
+cp "/root/.abuild/$KEYNAME.pub" "/etc/apk/keys/$KEYNAME.pub"
+if [ -n "${ABUILD_PRIVKEY:-}" ]; then
+  cmp "/root/.abuild/$KEYNAME.pub" "/w/keys/$KEYNAME.pub" || { echo "signing key does not match keys/$KEYNAME.pub"; exit 1; }
+fi
+cat > /root/.abuild/abuild.conf <<C
+PACKAGER="forain <forain@users.noreply.github.com>"
+PACKAGER_PRIVKEY="/root/.abuild/$KEYNAME"
+REPODEST=/tmp/repo
+SRCDEST=/tmp/src
+C
+mkdir -p /tmp/src /tmp/repo
+apk update -q
+echo "alpine: $(cat /etc/alpine-release) arch=$ARCH abuild=$(apk info -v abuild) apk-tools=$(apk --version)"
+cd "/w/leandros/$PKG"
+export JOBS="$(nproc)"
+abuild -F -r
+OUT="/w/out/$ARCH"; mkdir -p "$OUT" /w/out/distfiles
+cp /tmp/repo/leandros/"$ARCH"/*.apk "$OUT/"
+cp /tmp/src/* /w/out/distfiles/ 2>/dev/null || true
+# format guard: apk v2 = gzip streams, first stream holds .SIGN.RSA.<key>
+for f in "$OUT"/*.apk; do
+  [ "$(head -c2 "$f" | od -An -tx1 | tr -d ' ')" = 1f8b ] || { echo "$f is not a gzip (v2) apk"; exit 1; }
+  tar tzf "$f" 2>/dev/null | head -1 | grep -q "^\.SIGN\.RSA\.$KEYNAME\.pub$" || { echo "$f first member is not .SIGN.RSA.$KEYNAME.pub"; exit 1; }
+done
+ls -la "$OUT"
+chmod -R a+rX /w/out

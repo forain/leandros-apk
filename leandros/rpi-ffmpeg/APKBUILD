@@ -1,0 +1,92 @@
+# Maintainer: forain <forain@users.noreply.github.com>
+# FFmpeg 8.1 + Raspberry Pi patch set (V4L2 Request API HEVC hwaccel, SAND / NV12_COL128 pixel formats).
+# Sonames match FFmpeg 8.1: libavcodec.so.62 libavutil.so.60 libswresample.so.6 libavformat.so.62
+# libavfilter.so.11 libavdevice.so.62 libswscale.so.9. Same files as Alpine's ffmpeg8-lib*, hence the
+# replaces= lines and provider_priority on -libs: install rpi-ffmpeg-libs explicitly to select this build.
+pkgname=rpi-ffmpeg
+pkgver=8.1_git20260512
+_commit=548d15091c86e375327ffd4c0e676d0cafdeb067
+pkgrel=0
+pkgdesc="FFmpeg 8.1 with Raspberry Pi V4L2-request HEVC and SAND support (jc-kynesim/rpi-ffmpeg)"
+url="https://github.com/jc-kynesim/rpi-ffmpeg"
+arch="aarch64 x86_64"
+license="GPL-3.0-or-later"
+depends="$pkgname-libs=$pkgver-r$pkgrel $pkgname-tools=$pkgver-r$pkgrel"
+makedepends="
+	bzip2-dev
+	dav1d-dev
+	eudev-dev
+	fontconfig-dev
+	freetype-dev
+	lame-dev
+	libdrm-dev
+	libtheora-dev
+	libva-dev
+	libvorbis-dev
+	libvpx-dev
+	libwebp-dev
+	linux-headers
+	nasm
+	openssl-dev
+	opus-dev
+	soxr-dev
+	x264-dev
+	x265-dev
+	zlib-dev
+	"
+subpackages="$pkgname-libs $pkgname-tools $pkgname-dev"
+options="!check"
+source="rpi-ffmpeg-$_commit.tar.gz::https://codeload.github.com/jc-kynesim/rpi-ffmpeg/tar.gz/$_commit"
+builddir="$srcdir/rpi-ffmpeg-$_commit"
+
+prepare() {
+	default_prepare
+	# libavcodec calls libavutil's ff_hwcontext_drm_v4l2_4cc_test; with shared libs the version script
+	# (libavutil.v: global av*; local *) hides it and ffmpeg fails to link. Rename to avpriv_ (exported).
+	local files="libavutil/hwcontext_drm.c libavutil/hwcontext_drm_internal.h libavcodec/v4l2_request_hevc.c"
+	[ "$(cat $files | grep -c ff_hwcontext_drm_v4l2_4cc_test)" -ge 3 ] \
+		|| { echo "ff_hwcontext_drm_v4l2_4cc_test not found: pinned source changed"; return 1; }
+	sed -i 's/ff_hwcontext_drm_v4l2_4cc_test/avpriv_hwcontext_drm_v4l2_4cc_test/g' $files
+}
+
+build() {
+	./configure --prefix=/usr --enable-shared --disable-static --disable-doc --disable-debug --disable-stripping \
+		--enable-gpl --enable-version3 --enable-pic --enable-pthreads --enable-openssl \
+		--enable-libdrm --enable-v4l2-request --enable-sand --enable-vaapi \
+		--enable-libdav1d --enable-libvpx --enable-libopus --enable-libvorbis --enable-libmp3lame \
+		--enable-libx264 --enable-libx265 --enable-libwebp --enable-libtheora --enable-libsoxr \
+		--enable-libfreetype --enable-libfontconfig \
+		--disable-ffplay --disable-vdpau --disable-xlib --disable-libxcb --disable-sdl2 --disable-alsa --disable-sndio \
+		--disable-lzma --disable-vulkan --optflags=-O2
+	make -j"${JOBS:-4}"
+}
+
+package() {
+	# meta package; the files are split into -libs, -tools and -dev below
+	make DESTDIR="$pkgdir" install
+	rm -rf "$pkgdir"/usr/share
+}
+
+libs() {
+	pkgdesc="$pkgdesc (shared libraries: libavcodec.so.62 etc.)"
+	depends=""
+	provider_priority=100
+	replaces="ffmpeg8-libavcodec ffmpeg8-libavdevice ffmpeg8-libavfilter ffmpeg8-libavformat ffmpeg8-libavutil ffmpeg8-libswresample ffmpeg8-libswscale"
+	amove 'usr/lib/lib*.so.*'
+}
+
+tools() {
+	pkgdesc="$pkgdesc (ffmpeg and ffprobe)"
+	depends=""
+	replaces="ffmpeg8"
+	amove usr/bin
+}
+
+dev() {
+	default_dev
+	replaces="ffmpeg-dev"
+}
+
+sha512sums="
+645dcd3202d99aa7bce58f3ae2a894d806815d5267eeaf2b181b7344e01707cd10f0b3f07e61d7426a1fd23e09339a32e464fd969d554d72e5015bfed50afaca  rpi-ffmpeg-548d15091c86e375327ffd4c0e676d0cafdeb067.tar.gz
+"

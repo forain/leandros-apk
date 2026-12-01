@@ -1,0 +1,120 @@
+name: build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: m
+        run: |
+          pkgs=$(ls leandros | jq -R . | jq -sc .)
+          echo "matrix={\"pkg\":$pkgs,\"include\":[{\"arch\":\"x86_64\",\"runner\":\"ubuntu-latest\"},{\"arch\":\"aarch64\",\"runner\":\"ubuntu-24.04-arm\"}]}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    name: build (${{ matrix.pkg }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    # pushes to main sign with the real key (Environment publish, main only); PR builds use a throwaway key
+    environment: ${{ github.event_name == 'push' && 'publish' || null }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: build in alpine:edge
+        env:
+          ABUILD_PRIVKEY: ${{ github.event_name == 'push' && secrets.ABUILD_PRIVKEY || '' }}
+          ABUILD_KEYNAME: ${{ github.event_name == 'push' && vars.ABUILD_KEYNAME || '' }}
+        run: |
+          img="alpine:edge@$(cat ci/ALPINE_DIGEST)"
+          docker pull "$img" >/dev/null
+          echo "image: $img"
+          mkdir -p out
+          docker run --rm -v "$PWD:/w" -e ABUILD_PRIVKEY -e ABUILD_KEYNAME "$img" sh /w/ci/build.sh "${{ matrix.pkg }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: repo-${{ matrix.pkg }}-${{ matrix.arch }}
+          path: out/
+          if-no-files-found: error
+
+  ci-ok:
+    if: always()
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.build.result }}" = success
+
+  assemble:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    environment: publish
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: repo-*
+          merge-multiple: true
+          path: in
+      - name: sign index and assemble site
+        env:
+          ABUILD_PRIVKEY: ${{ secrets.ABUILD_PRIVKEY }}
+          ABUILD_KEYNAME: ${{ vars.ABUILD_KEYNAME }}
+          PAGES_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
+        run: |
+          img="alpine:edge@$(cat ci/ALPINE_DIGEST)"
+          docker run --rm -v "$PWD:/w" -e ABUILD_PRIVKEY -e ABUILD_KEYNAME -e PAGES_URL "$img" sh /w/ci/publish.sh
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+
+  deploy:
+    needs: assemble
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.d.outputs.page_url }}
+    steps:
+      - id: d
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  distfiles:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: repo-*
+          merge-multiple: true
+          path: in
+      - name: archive source tarballs in the distfiles Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view distfiles >/dev/null 2>&1 || gh release create distfiles --title distfiles \
+            --notes "Append-only archive of every upstream source tarball used by the packages (GPL source availability)."
+          for f in in/distfiles/*; do
+            [ -f "$f" ] && gh release upload distfiles "$f" 2>&1 | grep -v 'already exists' || true
+          done
