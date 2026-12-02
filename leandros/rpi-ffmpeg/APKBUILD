@@ -6,7 +6,7 @@
 pkgname=rpi-ffmpeg
 pkgver=8.1_git20260512
 _commit=548d15091c86e375327ffd4c0e676d0cafdeb067
-pkgrel=1
+pkgrel=2
 pkgdesc="FFmpeg 8.1 with Raspberry Pi V4L2-request HEVC and SAND support (jc-kynesim/rpi-ffmpeg)"
 url="https://github.com/jc-kynesim/rpi-ffmpeg"
 arch="aarch64 x86_64"
@@ -78,7 +78,11 @@ libs() {
 tools() {
 	pkgdesc="$pkgdesc (ffmpeg and ffprobe)"
 	depends=""
-	replaces="ffmpeg8"
+	# swap with Alpine's ffmpeg tools (ffmpeg, ffprobe): own the name, win cmd:ffmpeg/cmd:ffprobe, take over the files.
+	# Go back with: apk add ffmpeg "!rpi-ffmpeg"
+	provides="ffmpeg=$pkgver-r$pkgrel"
+	provider_priority=100
+	replaces="ffmpeg ffmpeg8"
 	amove usr/bin
 }
 
