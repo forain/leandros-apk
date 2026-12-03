@@ -6,7 +6,7 @@
 pkgname=rpi-ffmpeg
 pkgver=8.1_git20260512
 _commit=548d15091c86e375327ffd4c0e676d0cafdeb067
-pkgrel=2
+pkgrel=3
 pkgdesc="FFmpeg 8.1 with Raspberry Pi V4L2-request HEVC and SAND support (jc-kynesim/rpi-ffmpeg)"
 url="https://github.com/jc-kynesim/rpi-ffmpeg"
 arch="aarch64 x86_64"
@@ -36,7 +36,8 @@ makedepends="
 	"
 subpackages="$pkgname-libs $pkgname-tools $pkgname-dev $pkgname-dbg"
 options="!check"
-source="rpi-ffmpeg-$_commit.tar.gz::https://codeload.github.com/jc-kynesim/rpi-ffmpeg/tar.gz/$_commit"
+source="rpi-ffmpeg-$_commit.tar.gz::https://codeload.github.com/jc-kynesim/rpi-ffmpeg/tar.gz/$_commit
+	leandros-offsets-realloc.patch"
 builddir="$srcdir/rpi-ffmpeg-$_commit"
 
 prepare() {
@@ -93,4 +94,5 @@ dev() {
 
 sha512sums="
 645dcd3202d99aa7bce58f3ae2a894d806815d5267eeaf2b181b7344e01707cd10f0b3f07e61d7426a1fd23e09339a32e464fd969d554d72e5015bfed50afaca  rpi-ffmpeg-548d15091c86e375327ffd4c0e676d0cafdeb067.tar.gz
+6c0596bc58558d6feb2a4a63bc5ff8f94b68c64e13a344546965ee33851187f3d53453d334dbfcef5dded976c0e822a06359d99ee75a0deae9e1f354a62f7d6a  leandros-offsets-realloc.patch
 "
