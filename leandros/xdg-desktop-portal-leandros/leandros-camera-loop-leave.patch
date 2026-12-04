@@ -1,0 +1,84 @@
+--- a/src/camera.c	2026-12-04 10:07:32.216234458 -0300
++++ b/src/camera.c	2026-12-04 10:07:32.228766259 -0300
+@@ -389,6 +389,13 @@
+ }
+ 
+ static void
++camera_source_destroy_unref (GSource *source)
++{
++  g_source_destroy (source);
++  g_source_unref (source);
++}
++
++static void
+ pipewire_remote_error_cb (gpointer data,
+                           gpointer user_data)
+ {
+@@ -398,7 +405,7 @@
+   g_hash_table_remove_all (camera->cameras);
+   xdp_dbus_camera_set_is_camera_present (XDP_DBUS_CAMERA (camera), FALSE);
+ 
+-  g_clear_pointer (&camera->pipewire_source, g_source_destroy);
++  g_clear_pointer (&camera->pipewire_source, camera_source_destroy_unref);
+   g_clear_pointer (&camera->pipewire_remote, pipewire_remote_destroy);
+ 
+   if (!create_pipewire_remote (camera, &error))
+@@ -483,7 +490,7 @@
+   g_clear_object (&camera->lockdown_impl);
+   g_clear_object (&camera->pipewire_socket_monitor);
+ 
+-  g_clear_pointer (&camera->pipewire_source, g_source_destroy);
++  g_clear_pointer (&camera->pipewire_source, camera_source_destroy_unref);
+   g_clear_pointer (&camera->pipewire_remote, pipewire_remote_destroy);
+   g_clear_pointer (&camera->cameras, g_hash_table_unref);
+ 
+--- a/src/pipewire.c	2026-12-04 10:07:32.216272451 -0300
++++ b/src/pipewire.c	2026-12-04 10:07:32.228673651 -0300
+@@ -198,11 +198,8 @@
+ static void
+ pipewire_loop_source_finalize (GSource *source)
+ {
+-  PipeWireSource *pipewire_source = (PipeWireSource *) source;
+-  struct pw_loop *loop;
+-
+-  loop = pw_main_loop_get_loop (pipewire_source->remote->loop);
+-  pw_loop_leave (loop);
++  /* The remote may already be gone (the source can be finalized after its
++   * dispatch returned); pw_loop_leave() is done by pipewire_remote_destroy(). */
+ }
+ 
+ static GSourceFuncs pipewire_source_funcs =
+@@ -216,6 +213,14 @@
+ void
+ pipewire_remote_destroy (PipeWireRemote *remote)
+ {
++  /* Leave the loop before freeing it: pw_loop_enter() holds the loop's
++   * recursive mutex, which musl keeps on the robust list. */
++  if (remote->loop_entered)
++    {
++      pw_loop_leave (pw_main_loop_get_loop (remote->loop));
++      remote->loop_entered = FALSE;
++    }
++
+   if (remote->roundtrip_timeout != NULL)
+     {
+       struct pw_loop *loop = pw_main_loop_get_loop (remote->loop);
+@@ -265,6 +270,7 @@
+                         G_IO_IN | G_IO_ERR);
+ 
+   pw_loop_enter (loop);
++  remote->loop_entered = TRUE;
+   g_source_attach (&pipewire_source->base, NULL);
+ 
+   return &pipewire_source->base;
+--- a/src/pipewire.h	2026-12-04 10:07:32.216290261 -0300
++++ b/src/pipewire.h	2026-12-04 10:07:32.228601227 -0300
+@@ -66,6 +66,8 @@
+   uint32_t node_factory_id;
+ 
+   GError *error;
++
++  gboolean loop_entered;
+ };
+ 
+ PipeWireRemote * pipewire_remote_new_sync (struct pw_properties *pipewire_properties,
