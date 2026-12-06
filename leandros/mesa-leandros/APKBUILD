@@ -1,0 +1,291 @@
+# Maintainer: forain <forain@users.noreply.github.com>
+# Mesa 26.3.1 for LeandrOS, based on Alpine's main/mesa APKBUILD (same version, same crate sources, same subpackage
+# split and names). One build per arch carries every renderer a LeandrOS guest meets: zink, virgl (+ Venus ICD),
+# softpipe, v3d/vc4 + v3dv (aarch64), iris + ANV + NVK (x86_64). Subpackages provide Alpine's mesa-* names.
+# Differences from Alpine: no LLVM in the shipped objects (mesa_clc is built in a first LLVM stage and used with
+# -Dmesa-clc=system), wayland only, no GLX, no GLES1, no VA-API, no rusticl, LeandrOS patches.
+pkgname=mesa-leandros
+pkgver=26.3.1
+pkgrel=0
+pkgdesc="Mesa for LeandrOS: zink, virgl, softpipe, v3d/v3dv (aarch64), iris/ANV/NVK (x86_64), Venus"
+url="https://www.mesa3d.org"
+arch="aarch64 x86_64"
+license="MIT AND SGI-B-2.0 AND BSL-1.0"
+provides="mesa=$pkgver-r$pkgrel"
+provider_priority=100
+replaces="mesa"
+subpackages="
+	$pkgname-dbg
+	$pkgname-dev
+	$pkgname-dri-gallium:_gallium
+	$pkgname-egl
+	$pkgname-gles
+	$pkgname-gbm
+	$pkgname-vulkan-virtio:_vulkan
+	"
+_llvmver=23
+makedepends="
+	bison
+	cbindgen
+	clang$_llvmver-dev
+	elfutils-dev
+	expat-dev
+	flex
+	glslang-dev
+	libclc-dev~$_llvmver
+	libdisplay-info-dev
+	libdrm-dev
+	linux-headers
+	llvm$_llvmver-dev
+	meson
+	py3-cparser
+	py3-mako
+	py3-packaging
+	py3-yaml
+	python3
+	rust
+	rust-bindgen
+	spirv-llvm-translator-dev
+	spirv-tools-dev
+	venus-protocol
+	vulkan-loader-dev
+	wayland-dev
+	wayland-protocols
+	zlib-dev
+	zstd-dev
+	"
+_paste_version="1.0.14"
+_proc_macro2_version="1.0.86"
+_quote_version="1.0.33"
+_syn_version="2.0.68"
+_unicode_ident_version="1.0.12"
+_rustc_hash_version="2.1.1"
+source="https://archive.mesa3d.org/mesa-${pkgver/_/-}.tar.xz
+	paste-$_paste_version.tar.gz::https://static.crates.io/crates/paste/paste-$_paste_version.crate
+	proc-macro2-$_proc_macro2_version.tar.gz::https://static.crates.io/crates/proc-macro2/proc-macro2-$_proc_macro2_version.crate
+	quote-$_quote_version.tar.gz::https://static.crates.io/crates/quote/quote-$_quote_version.crate
+	syn-$_syn_version.tar.gz::https://static.crates.io/crates/syn/syn-$_syn_version.crate
+	unicode-ident-$_unicode_ident_version.tar.gz::https://static.crates.io/crates/unicode-ident/unicode-ident-$_unicode_ident_version.crate
+	rustc-hash-$_rustc_hash_version.tar.gz::https://static.crates.io/crates/rustc-hash/rustc-hash-$_rustc_hash_version.crate
+	0001-egl-robust-access-unsupported-is-bad-attribute.patch
+	0002-virgl-no-triangle-fans-on-gles-hosts.patch
+	0003-v3dv-single-device-display-fd.patch
+	0004-v3d-driconf-cosmic-comp-nonmsaa-texture-limit.patch
+	"
+builddir="$srcdir/mesa-${pkgver/_/-}"
+
+_dri_driverdir=/usr/lib/dri
+
+case "$CARCH" in
+aarch64)
+	_gallium_drivers="zink,virgl,softpipe,v3d,vc4"
+	_vulkan_drivers="virtio,broadcom"
+	_intel=
+	subpackages="$subpackages $pkgname-vulkan-broadcom:_vulkan"
+	;;
+x86_64)
+	_gallium_drivers="zink,virgl,softpipe,iris"
+	_vulkan_drivers="virtio,intel,nouveau"
+	_intel="-Dintel-rt=disabled -Dintel-elk=false"
+	subpackages="$subpackages $pkgname-vulkan-intel:_vulkan $pkgname-vulkan-nouveau:_vulkan"
+	;;
+esac
+
+prepare() {
+	default_prepare
+
+	cd subprojects/
+
+	rm -f paste-1-rs.wrap proc-macro2-1-rs.wrap quote-1-rs.wrap syn-2-rs.wrap unicode-ident-1-rs.wrap rustc-hash-2-rs.wrap
+
+	mv "$srcdir/paste-$_paste_version" paste-1-rs
+	mv "$srcdir/proc-macro2-$_proc_macro2_version" proc-macro2-1-rs
+	mv "$srcdir/quote-$_quote_version" quote-1-rs
+	mv "$srcdir/syn-$_syn_version" syn-2-rs
+	mv "$srcdir/unicode-ident-$_unicode_ident_version" unicode-ident-1-rs
+	mv "$srcdir/rustc-hash-$_rustc_hash_version" rustc-hash-2-rs
+
+	cp packagefiles/paste-1-rs/meson.build paste-1-rs/
+	cp packagefiles/proc-macro2-1-rs/meson.build proc-macro2-1-rs/
+	cp packagefiles/quote-1-rs/meson.build quote-1-rs/
+	cp packagefiles/syn-2-rs/meson.build syn-2-rs/
+	cp packagefiles/unicode-ident-1-rs/meson.build unicode-ident-1-rs/
+	cp packagefiles/rustc-hash-2-rs/meson.build rustc-hash-2-rs/
+}
+
+build() {
+	# less debug info, as in Alpine's mesa
+	export CFLAGS="$CFLAGS -O2 -g1"
+	export CXXFLAGS="$CXXFLAGS -O2 -g1"
+	export CPPFLAGS="$CPPFLAGS -O2 -g1"
+	export PATH="$PATH:/usr/lib/llvm$_llvmver/bin"
+
+	# Stage 1: mesa_clc, vtn_bindgen2 and the precompiled-shader compilers. LLVM lives only here.
+	meson setup clcbuild \
+		--prefix="$srcdir/clc" \
+		--buildtype=release \
+		--wrap-mode=nodownload \
+		-Dllvm=enabled \
+		-Dshared-llvm=enabled \
+		-Dmesa-clc=enabled \
+		-Dinstall-mesa-clc=true \
+		-Dprecomp-compiler=enabled \
+		-Dinstall-precomp-compiler=true \
+		-Dgallium-drivers= \
+		-Dvulkan-drivers= \
+		-Dplatforms= \
+		-Dopengl=false \
+		-Degl=disabled \
+		-Dgbm=disabled \
+		-Dglx=disabled \
+		-Dgles1=disabled \
+		-Dgles2=disabled \
+		-Dtools= \
+		-Dvalgrind=disabled
+	meson install -C clcbuild
+
+	# Stage 2: the shipped tree, no LLVM. spirv-tools stays off so no SPIRV-Tools NEEDED leaks in.
+	# $_intel is intentionally unquoted (empty on aarch64).
+	PATH="$srcdir/clc/bin:$PATH" \
+	abuild-meson \
+		-Db_ndebug=true \
+		-Db_lto=false \
+		-Dallow-kcmp=enabled \
+		-Dexpat=enabled \
+		-Dshader-cache=enabled \
+		-Dxmlconfig=enabled \
+		-Dzstd=enabled \
+		-Dbackend_max_links=2 \
+		-Dbuild-tests=false \
+		-Ddri-drivers-path=$_dri_driverdir \
+		-Dgallium-drivers=$_gallium_drivers \
+		-Dvulkan-drivers=$_vulkan_drivers \
+		-Dvulkan-layers= \
+		-Dvulkan-icd-dir=/usr/share/vulkan/icd.d \
+		-Dplatforms=wayland \
+		-Dlegacy-wayland=bind-wayland-display \
+		-Dllvm=disabled \
+		-Dmesa-clc=system \
+		-Dprecomp-compiler=system \
+		-Dspirv-tools=disabled \
+		-Dgbm=enabled \
+		-Dglx=disabled \
+		-Dglvnd=disabled \
+		-Dshared-glapi=enabled \
+		-Dopengl=true \
+		-Dgles1=disabled \
+		-Dgles2=enabled \
+		-Degl=enabled \
+		-Dgallium-rusticl=false \
+		-Dgallium-va=disabled \
+		-Dgallium-vdpau=disabled \
+		-Dgallium-xa=disabled \
+		-Dlmsensors=disabled \
+		-Dlibunwind=disabled \
+		-Dselinux=false \
+		-Dvalgrind=disabled \
+		-Dxlib-lease=disabled \
+		-Dtools= \
+		-Drust_std=2021 \
+		$_intel \
+		. output
+
+	meson configure --no-pager output | sed -n '/Project options/,$p' | head -150
+
+	meson compile -C output
+}
+
+check() {
+	# The guards the in-repo stage script and mkfs enforced, now where the binary is made.
+	cd "$builddir"
+	local f
+	for f in $(find output -type f \( -name 'libgallium*.so*' -o -name 'libvulkan_*.so' \)); do
+		if readelf -d "$f" | grep -E 'NEEDED.*(libLLVM|libclang|libSPIRV)'; then
+			error "toolchain library leaked into NEEDED: $f"
+			return 1
+		fi
+		readelf -n "$f" | grep -q 'Build ID' || { error "no GNU build-id note: $f"; return 1; }
+	done
+}
+
+package() {
+	DESTDIR="$pkgdir" meson install --no-rebuild -C output
+}
+
+_ver="mesa-leandros=$pkgver-r$pkgrel"
+
+egl() {
+	pkgdesc="Mesa libEGL runtime libraries"
+	depends="$_ver $pkgname-gles=$pkgver-r$pkgrel"
+	provides="mesa-egl=$pkgver-r$pkgrel"
+	provider_priority=100
+	replaces="mesa-egl"
+
+	amove usr/lib/libEGL.so*
+}
+
+gles() {
+	pkgdesc="Mesa libGLESv2 runtime libraries"
+	depends="$_ver"
+	provides="mesa-gles=$pkgver-r$pkgrel"
+	provider_priority=100
+	replaces="mesa-gles"
+
+	amove usr/lib/libGLES*.so*
+}
+
+gbm() {
+	pkgdesc="Mesa gbm library"
+	depends="$_ver"
+	provides="mesa-gbm=$pkgver-r$pkgrel"
+	provider_priority=100
+	replaces="mesa-gbm"
+
+	amove usr/lib/libgbm.so.*
+}
+
+# The megadriver (libgallium-<ver>.so) and every hard link/symlink to it, plus the gbm backend.
+_gallium() {
+	pkgdesc="Mesa gallium DRI drivers"
+	depends="$_ver"
+	provides="mesa-dri-gallium=$pkgver-r$pkgrel"
+	provider_priority=100
+	replaces="mesa-dri-gallium"
+
+	amove usr/lib/libgallium*.so
+	amove usr/lib/dri
+	amove usr/lib/gbm
+}
+
+_vulkan() {
+	local n=${subpkgname##*-vulkan-}
+	pkgdesc="Mesa Vulkan API driver for $n"
+	depends="$_ver"
+	provides="mesa-vulkan-$n=$pkgver-r$pkgrel"
+	provider_priority=100
+	replaces="mesa-vulkan-$n"
+
+	local i
+	case $n in
+	intel) i=intel ;;
+	broadcom) i=broadcom ;;
+	nouveau) i=nouveau ;;
+	virtio) i=virtio ;;
+	esac
+	amove usr/lib/libvulkan_$i*.so
+	amove usr/share/vulkan/icd.d/${i}_*.*
+}
+
+sha512sums="
+9d56fe98a0b3199f671363c1e3c195eaf5a7465cff6b4fddf6663ca2272537f950b666c466468f5e94318d660f6ef503c4e523feda42c0d1ef89b31392a26272  mesa-26.3.1.tar.xz
+3a793f0e5e773a7f7defc798a4c17ae9a40d715144632ea6cb0a8c785e14c4212046491df016bb9838281f8eaf327a79f01c1e2ac5f26785c028bc880faff9ee  paste-1.0.14.tar.gz
+1cdb7e22a35ae231d880c9420784c9acf97bda2db258b3d34aae5061dc1858449defe19a49e12c6a4173906aa72a4115059ac2db0fc760205fd2ab8b5b414434  proc-macro2-1.0.86.tar.gz
+c1e76c3c017e8554eebe309f8167fd56fce931981c06798aa85a0cc6d64a9cba6ab103f5a1324e69c6f9ca5dc47a8e31ff2e847850542748697afcd265b5939c  quote-1.0.33.tar.gz
+7b781f8ea2b0d01c06f47d165da99cd96e3b44a33de1d77c78a2cb37ebe3f8304f426ba3d0d1cf766241dcc0537908774504df7d455d63bf89ec22ac0499d372  syn-2.0.68.tar.gz
+bc1824e1e4452a40732fc69874d7e1a66f7803717a314790dcf48867eba34bc9441331ef031e386912e52c385645c25b6ed39d4f149973b5b97371b1b96b1920  unicode-ident-1.0.12.tar.gz
+87097d98d47f327d000041ab13acddc366f1500d9c3e5c82169c3358112c7a7c03701c9b3c2c81d9f9da65b7ebac1c479b179dfaf7c059cd0b929b4673e51084  rustc-hash-2.1.1.tar.gz
+014674db2186f3946af215cba46bcb50c21595d2d8ad5127216601ab875643d955ba55f05d287e65e6c00ebc301fa0b6c65f5dfbfc3657e1da174e46c8b8f970  0001-egl-robust-access-unsupported-is-bad-attribute.patch
+6e5427f36564e3a1f9d04b989f2cd7d71ebee5b13f6db0da5433a21304fd95d5d6054ddb329022de0b37c7d982a728754b23d3e4a3c295040f4d40bf13f574e4  0002-virgl-no-triangle-fans-on-gles-hosts.patch
+7cbdb2f994a4e17edf7033f01bb2f9513e792ffcce82e87868e36b43a89b9067924df71faff8b5b28bc0492f6d2fa61ac98a2e4d42e73e05122b1915cb67fc34  0003-v3dv-single-device-display-fd.patch
+41c5b521b13928602d0d9656cf2cd7b8f131abcd2fa5a97679dc9d2aaf72623bb095427c2141b8e5084eabff177d5acd69f14d3f0c1be725950444e8ae6cb6a9  0004-v3d-driconf-cosmic-comp-nonmsaa-texture-limit.patch
+"

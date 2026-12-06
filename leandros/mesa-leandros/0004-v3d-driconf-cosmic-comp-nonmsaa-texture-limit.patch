@@ -1,0 +1,12 @@
+--- a/src/util/00-mesa-defaults.conf
++++ b/src/util/00-mesa-defaults.conf
+@@ -645,6 +645,9 @@
+             <option name="vk_x11_override_min_image_count" value="3" />
+             <option name="vk_x11_strict_image_count" value="true" />
+         </application>
++        <application name="cosmic-comp" executable="cosmic-comp">
++            <option name="v3d_nonmsaa_texture_size_limit" value="true" />
++        </application>
+ 
+         <application name="Brink" executable="brink.exe">
+             <option name="glx_extension_override" value="-GLX_OML_swap_method" />

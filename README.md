@@ -11,6 +11,7 @@ Repository line: `https://forain.github.io/leandros-apk/edge/leandros`
 | package | what |
 |---|---|
 | `rpi-ffmpeg` (+ `-libs`, `-tools`, `-dev`) | FFmpeg 8.1 with the Raspberry Pi V4L2-request HEVC hwaccel and SAND formats (jc-kynesim/rpi-ffmpeg), sonames libavcodec.so.62 etc. |
+| `mesa-leandros` (+ `-dri-gallium`, `-egl`, `-gles`, `-gbm`, `-vulkan-virtio`, `-vulkan-broadcom` (aarch64), `-vulkan-intel` and `-vulkan-nouveau` (x86_64), `-dev`, `-dbg`) | Mesa 26.3.1 with LeandrOS patches: zink, virgl, softpipe, v3d/vc4 + v3dv on aarch64, iris + ANV + NVK on x86_64, Venus. Subpackages provide Alpine's `mesa-*` names. `-dbg` is published as a GitHub Release (`dbg-mesa-leandros-<ver>`), not on Pages. |
 
 `rpi-ffmpeg-libs` replaces Alpine's `ffmpeg8-lib*` files and has a higher provider priority; install it
 explicitly (`apk add rpi-ffmpeg-libs`) to select it.
