@@ -1,0 +1,150 @@
+diff --git a/libavcodec/v4l2_context.c b/libavcodec/v4l2_context.c
+index cf4b901..577e0a2 100644
+--- a/libavcodec/v4l2_context.c
++++ b/libavcodec/v4l2_context.c
+@@ -63,6 +63,66 @@ static inline unsigned int pts_to_track(AVCodecContext *avctx, const int64_t pts
+ // the supplied PTS with a simple incrementing number and keep a circular
+ // buffer of all the things we want preserved (including the original PTS)
+ // indexed by the tracking no.
++// Insert the packet's pts in the sorted in-flight list
++static void
++pend_add(xlat_track_t *const x, const AVPacket *const avpkt)
++{
++    unsigned int i;
++
++    if (x->pend_bad)
++        return;
++    if (avpkt->pts == AV_NOPTS_VALUE) {
++        x->pend_bad = 1;
++        x->pend_n = 0;
++        return;
++    }
++    if (x->pend_n >= FF_V4L2_M2M_TRACK_SIZE) {
++        // Full: drop the oldest packet (lowest track_no, wrap safe)
++        unsigned int o = 0;
++        for (i = 1; i != x->pend_n; ++i)
++            if ((int)(x->pend[i].track_no - x->pend[o].track_no) < 0)
++                o = i;
++        memmove(x->pend + o, x->pend + o + 1, (x->pend_n - o - 1) * sizeof(*x->pend));
++        --x->pend_n;
++    }
++    for (i = x->pend_n; i != 0 && x->pend[i - 1].pts > avpkt->pts; --i)
++        ;
++    memmove(x->pend + i + 1, x->pend + i, (x->pend_n - i) * sizeof(*x->pend));
++    x->pend[i] = (V4L2m2mPend){
++        .pts      = avpkt->pts,
++        .dts      = avpkt->dts,
++        .duration = avpkt->duration,
++        .discard  = (avpkt->flags & AV_PKT_FLAG_DISCARD) != 0,
++        .track_no = x->track_no
++    };
++    ++x->pend_n;
++}
++
++// The next frame out takes the smallest pts in flight. Entries more than 32
++// packets older than the frame's own packet never produced a frame (headers
++// only, ...): drop them so they do not shift every later frame.
++static int
++pend_take(xlat_track_t *const x, const unsigned int own_track_no, V4L2m2mPend *const out)
++{
++    unsigned int i, j;
++
++    if (x->pend_bad)
++        return 0;
++    for (i = j = 0; i != x->pend_n; ++i) {
++        const unsigned int age = own_track_no - x->pend[i].track_no;
++        if (age > 32 && age < 0x80000000u)
++            continue;
++        x->pend[j++] = x->pend[i];
++    }
++    x->pend_n = j;
++    if (j == 0)
++        return 0;
++    *out = x->pend[0];
++    memmove(x->pend, x->pend + 1, (j - 1) * sizeof(*x->pend));
++    --x->pend_n;
++    return 1;
++}
++
+ static int64_t
+ xlat_pts_pkt_in(AVCodecContext *const avctx, xlat_track_t *const x, const AVPacket *const avpkt)
+ {
+@@ -83,6 +143,7 @@ xlat_pts_pkt_in(AVCodecContext *const avctx, xlat_track_t *const x, const AVPack
+         .duration         = avpkt->duration,
+         .track_pts        = track_pts
+     };
++    pend_add(x, avpkt);
+     return track_pts;
+ }
+ 
+@@ -116,7 +177,8 @@ xlat_pts_frame_out(AVCodecContext *const avctx,
+              xlat_track_t * const x,
+              AVFrame *const frame)
+ {
+-    unsigned int n = pts_to_track(avctx, frame->pts) % FF_V4L2_M2M_TRACK_SIZE;
++    const unsigned int own = pts_to_track(avctx, frame->pts);
++    unsigned int n = own % FF_V4L2_M2M_TRACK_SIZE;
+     V4L2m2mTrackEl *const t = x->track_els + n;
+     if (frame->pts == AV_NOPTS_VALUE || frame->pts != t->track_pts)
+     {
+@@ -128,9 +190,18 @@ xlat_pts_frame_out(AVCodecContext *const avctx,
+     }
+     else if (!t->discard)
+     {
++        V4L2m2mPend e;
++
+         frame->pts              = t->pending ? t->pts : AV_NOPTS_VALUE;
+         frame->pkt_dts          = t->dts;
+         frame->duration         = t->duration;
++        if (t->pending && pend_take(x, own, &e)) {
++            frame->pts          = e.pts;
++            frame->pkt_dts      = e.dts;
++            frame->duration     = e.duration;
++            if (e.discard)
++                frame->flags   |= AV_FRAME_FLAG_DISCARD;
++        }
+ 
+         if (frame->pts != AV_NOPTS_VALUE)
+             x->last_pts = frame->pts;
+diff --git a/libavcodec/v4l2_m2m.h b/libavcodec/v4l2_m2m.h
+index b958a0a..c85135d 100644
+--- a/libavcodec/v4l2_m2m.h
++++ b/libavcodec/v4l2_m2m.h
+@@ -61,9 +61,24 @@ typedef struct pts_stats_s
+     int64_t guess;
+ } pts_stats_t;
+ 
++// Decoder: packets in flight, kept sorted by pts. Frames come out of the
++// decoder in display order, so the n-th frame out gets the n-th smallest pts
++// of what went in. This keeps the output pts monotonic even if the container
++// pts are not in display order (no ctts), as the s/w decoders do.
++typedef struct V4L2m2mPend {
++    int64_t pts;
++    int64_t dts;
++    int64_t duration;
++    int     discard;     // AV_PKT_FLAG_DISCARD of the packet (edit list preroll)
++    unsigned int track_no;
++} V4L2m2mPend;
++
+ typedef struct xlat_track_s {
+     unsigned int track_no;
+     int64_t last_pts;    // Last valid PTS decoded
++    int pend_bad;        // A packet without pts was seen: use the plain per-packet pts
++    unsigned int pend_n;
++    V4L2m2mPend pend[FF_V4L2_M2M_TRACK_SIZE];
+     V4L2m2mTrackEl track_els[FF_V4L2_M2M_TRACK_SIZE];
+ } xlat_track_t;
+ 
+diff --git a/libavcodec/v4l2_m2m_dec.c b/libavcodec/v4l2_m2m_dec.c
+index e8432a2..9286ab6 100644
+--- a/libavcodec/v4l2_m2m_dec.c
++++ b/libavcodec/v4l2_m2m_dec.c
+@@ -373,6 +373,8 @@ xlat_flush(xlat_track_t * const x)
+     // that turn up later get discarded.
+ 
+     x->last_pts = AV_NOPTS_VALUE;
++    x->pend_n = 0;
++    x->pend_bad = 0;
+     for (i = 0; i != FF_V4L2_M2M_TRACK_SIZE; ++i) {
+         x->track_els[i].pending = 0;
+         x->track_els[i].discard = 1;
