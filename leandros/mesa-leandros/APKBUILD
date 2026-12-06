@@ -6,7 +6,7 @@
 # -Dmesa-clc=system), wayland only, no GLX, no GLES1, no VA-API, no rusticl, LeandrOS patches.
 pkgname=mesa-leandros
 pkgver=26.3.1
-pkgrel=1
+pkgrel=2
 pkgdesc="Mesa for LeandrOS: zink, virgl, softpipe, v3d/v3dv (aarch64), iris/ANV/NVK (x86_64), Venus"
 url="https://www.mesa3d.org"
 arch="aarch64 x86_64"
@@ -262,7 +262,7 @@ _gallium() {
 # radeonsi lives in the megadriver (libgallium); this meta subpackage pins the AMD userspace set lock-step.
 _radeonsi() {
 	pkgdesc="Mesa radeonsi (AMD OpenGL) selection: megadriver, libdrm_amdgpu and LLVM runtime"
-	depends="$pkgname-dri-gallium=$pkgver-r$pkgrel libdrm"
+	depends="$pkgname-dri-gallium=$pkgver-r$pkgrel"
 	provides="mesa-dri-radeonsi=$pkgver-r$pkgrel"
 	provider_priority=100
 	mkdir -p "$subpkgdir"
