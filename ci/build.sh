@@ -6,7 +6,7 @@ set -eu
 PKG="${1:?usage: build.sh <pkg>}"
 apk add -q alpine-sdk openssl
 ARCH="$(apk --print-arch)"
-grep -q "^arch=.*\\b$ARCH\\b" "/w/leandros/$PKG/APKBUILD" || { echo "$PKG does not build for $ARCH; skipping"; exit 0; }
+grep -q "^arch=.*\\b$ARCH\\b" "/w/leandros/$PKG/APKBUILD" || { echo "$PKG does not build for $ARCH; skipping"; mkdir -p "/w/out/$ARCH"; echo "$PKG does not build for $ARCH" > "/w/out/$ARCH/SKIPPED-$PKG.txt"; chmod -R a+rX /w/out; exit 0; }
 mkdir -p /root/.abuild
 if [ -n "${ABUILD_PRIVKEY:-}" ]; then
   KEYNAME="${ABUILD_KEYNAME:?ABUILD_KEYNAME required with ABUILD_PRIVKEY}"
