@@ -242,7 +242,7 @@ gbm() {
 	amove usr/lib/libgbm.so.*
 }
 
-# The megadriver (libgallium-<ver>.so) and every hard link/symlink to it, plus the gbm backend.
+# The megadriver (libgallium-<ver>.so, no usr/lib/dri links in 26.x) plus the gbm backend.
 _gallium() {
 	pkgdesc="Mesa gallium DRI drivers"
 	depends="$_ver"
@@ -251,7 +251,6 @@ _gallium() {
 	replaces="mesa-dri-gallium"
 
 	amove usr/lib/libgallium*.so
-	amove usr/lib/dri
 	amove usr/lib/gbm
 }
 
