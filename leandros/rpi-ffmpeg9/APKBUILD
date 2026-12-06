@@ -79,16 +79,6 @@ builddir="$srcdir/ffmpeg-$_ffver"
 
 prepare() {
 	default_prepare
-	# ABI guard: the Pi SAND pixel formats must come after every upstream format, so the values Alpine's 9.1
-	# headers have (CUARRAY=267, XYZP12BE=269) stay the same.
-	cat > "$srcdir/abi.c" <<-C
-	#include "libavutil/pixfmt.h"
-	_Static_assert(AV_PIX_FMT_CUARRAY == 267, "AV_PIX_FMT_CUARRAY moved");
-	_Static_assert(AV_PIX_FMT_XYZP12BE == 269, "AV_PIX_FMT_XYZP12BE moved");
-	_Static_assert(AV_PIX_FMT_SAND128 == 270, "AV_PIX_FMT_SAND128 not after the upstream formats");
-	int main(void) { return 0; }
-	C
-	${CC:-gcc} -I"$builddir" -fsyntax-only "$srcdir/abi.c" || { echo "pixfmt ABI guard failed"; return 1; }
 }
 
 build() {
@@ -155,6 +145,17 @@ build() {
 		--enable-libudev \
 		--enable-sand \
 		--optflags="-O3"
+
+	# ABI guard: the Pi SAND pixel formats must come after every upstream format, so the values Alpine's 9.1
+	# headers have (CUARRAY=267, XYZP12BE=269) stay the same.
+	cat > "$srcdir/abi.c" <<-C
+	#include "libavutil/pixfmt.h"
+	_Static_assert(AV_PIX_FMT_CUARRAY == 267, "AV_PIX_FMT_CUARRAY moved");
+	_Static_assert(AV_PIX_FMT_XYZP12BE == 269, "AV_PIX_FMT_XYZP12BE moved");
+	_Static_assert(AV_PIX_FMT_SAND128 == 270, "AV_PIX_FMT_SAND128 not after the upstream formats");
+	int main(void) { return 0; }
+	C
+	${CC:-gcc} -I. -fsyntax-only "$srcdir/abi.c" || { echo "pixfmt ABI guard failed"; return 1; }
 	make -j"${JOBS:-4}"
 }
 
