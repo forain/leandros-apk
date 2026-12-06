@@ -6,7 +6,7 @@
 # -Dmesa-clc=system), wayland only, no GLX, no GLES1, no VA-API, no rusticl, LeandrOS patches.
 pkgname=mesa-leandros
 pkgver=26.3.1
-pkgrel=0
+pkgrel=1
 pkgdesc="Mesa for LeandrOS: zink, virgl, softpipe, v3d/v3dv (aarch64), iris/ANV/NVK (x86_64), Venus"
 url="https://www.mesa3d.org"
 arch="aarch64 x86_64"
@@ -35,6 +35,7 @@ makedepends="
 	libclc-dev~$_llvmver
 	libdisplay-info-dev
 	libdrm-dev
+	libva-dev
 	linux-headers
 	llvm$_llvmver-dev
 	meson
@@ -75,19 +76,23 @@ source="https://archive.mesa3d.org/mesa-${pkgver/_/-}.tar.xz
 builddir="$srcdir/mesa-${pkgver/_/-}"
 
 _dri_driverdir=/usr/lib/dri
+case "$CARCH" in x86_64) _llvm_leak= ;; *) _llvm_leak='libLLVM|' ;; esac
 
 case "$CARCH" in
 aarch64)
 	_gallium_drivers="zink,virgl,softpipe,v3d,vc4"
 	_vulkan_drivers="virtio,broadcom"
 	_intel=
+	_llvm="-Dllvm=disabled -Dgallium-va=disabled"
 	subpackages="$subpackages $pkgname-vulkan-broadcom:_vulkan"
 	;;
 x86_64)
-	_gallium_drivers="zink,virgl,softpipe,iris"
-	_vulkan_drivers="virtio,intel,nouveau"
+	# radeonsi needs LLVM in the shipped megadriver (shared libLLVM, as in Alpine's mesa); RADV uses ACO, no LLVM.
+	_gallium_drivers="zink,virgl,softpipe,iris,radeonsi"
+	_vulkan_drivers="virtio,intel,nouveau,amd"
 	_intel="-Dintel-rt=disabled -Dintel-elk=false"
-	subpackages="$subpackages $pkgname-vulkan-intel:_vulkan $pkgname-vulkan-nouveau:_vulkan"
+	_llvm="-Dllvm=enabled -Dshared-llvm=enabled -Dgallium-va=enabled -Dvideo-codecs=all"
+	subpackages="$subpackages $pkgname-vulkan-intel:_vulkan $pkgname-vulkan-nouveau:_vulkan $pkgname-vulkan-radeon:_vulkan $pkgname-dri-radeonsi:_radeonsi $pkgname-va-radeonsi:_va"
 	;;
 esac
 
@@ -145,7 +150,7 @@ build() {
 	meson install -C clcbuild
 
 	# Stage 2: the shipped tree, no LLVM. spirv-tools stays off so no SPIRV-Tools NEEDED leaks in.
-	# $_intel is intentionally unquoted (empty on aarch64).
+	# $_intel and $_llvm are intentionally unquoted. aarch64: no LLVM, no VA (unchanged); x86_64: LLVM for radeonsi.
 	PATH="$srcdir/clc/bin:$PATH" \
 	abuild-meson \
 		-Db_ndebug=true \
@@ -164,7 +169,7 @@ build() {
 		-Dvulkan-icd-dir=/usr/share/vulkan/icd.d \
 		-Dplatforms=wayland \
 		-Dlegacy-wayland=bind-wayland-display \
-		-Dllvm=disabled \
+		$_llvm \
 		-Dmesa-clc=system \
 		-Dprecomp-compiler=system \
 		-Dspirv-tools=disabled \
@@ -177,7 +182,6 @@ build() {
 		-Dgles2=enabled \
 		-Degl=enabled \
 		-Dgallium-rusticl=false \
-		-Dgallium-va=disabled \
 		-Dlmsensors=disabled \
 		-Dlibunwind=disabled \
 		-Dselinux=false \
@@ -198,7 +202,8 @@ check() {
 	cd "$builddir"
 	local f
 	for f in $(find output -type f \( -name 'libgallium-*.so' -o -name 'libvulkan_*.so' \)); do
-		if readelf -d "$f" | grep -E 'NEEDED.*(libLLVM|libclang|libSPIRV)'; then
+		# x86_64 radeonsi legitimately links the shared libLLVM; clang and SPIRV must still not leak.
+		if readelf -d "$f" | grep -E "NEEDED.*(${_llvm_leak}libclang|libSPIRV)"; then
 			error "toolchain library leaked into NEEDED: $f"
 			return 1
 		fi
@@ -254,6 +259,25 @@ _gallium() {
 	amove usr/lib/gbm
 }
 
+# radeonsi lives in the megadriver (libgallium); this meta subpackage pins the AMD userspace set lock-step.
+_radeonsi() {
+	pkgdesc="Mesa radeonsi (AMD OpenGL) selection: megadriver, libdrm_amdgpu and LLVM runtime"
+	depends="$pkgname-dri-gallium=$pkgver-r$pkgrel libdrm"
+	provides="mesa-dri-radeonsi=$pkgver-r$pkgrel"
+	provider_priority=100
+	mkdir -p "$subpkgdir"
+}
+
+# VA-API driver (radeonsi_drv_video / libgallium_drv_video)
+_va() {
+	pkgdesc="Mesa VA-API driver (radeonsi)"
+	depends="$_ver"
+	provides="mesa-va-gallium=$pkgver-r$pkgrel"
+	provider_priority=100
+	replaces="mesa-va-gallium"
+	amove usr/lib/dri/*_drv_video.so
+}
+
 _vulkan() {
 	local n=${subpkgname##*-vulkan-}
 	pkgdesc="Mesa Vulkan API driver for $n"
@@ -267,6 +291,7 @@ _vulkan() {
 	intel) i=intel ;;
 	broadcom) i=broadcom ;;
 	nouveau) i=nouveau ;;
+	radeon) i=radeon ;;
 	virtio) i=virtio ;;
 	esac
 	amove usr/lib/libvulkan_$i*.so
