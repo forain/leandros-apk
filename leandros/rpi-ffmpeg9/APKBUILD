@@ -130,7 +130,6 @@ build() {
 		--enable-libxvid \
 		--enable-libzimg \
 		--enable-libzmq \
-		--disable-lto \
 		--enable-lv2 \
 		--enable-openssl \
 		--enable-pic \
