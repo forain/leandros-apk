@@ -7,7 +7,7 @@ pkgname=rpi-ffmpeg9
 _ffver=9.1
 pkgver=9.1_git20261201
 _alpver=9.1-r0
-pkgrel=0
+pkgrel=1
 pkgdesc="FFmpeg 9.1 with Raspberry Pi V4L2 DRM_PRIME, V4L2-request HEVC and SAND support (jc-kynesim/rpi-ffmpeg)"
 url="https://github.com/jc-kynesim/rpi-ffmpeg"
 arch="aarch64"
@@ -74,6 +74,7 @@ source="https://ffmpeg.org/releases/ffmpeg-$_ffver.tar.xz
 	posix-ioctl.patch
 	leandros-offsets-realloc.patch
 	leandros-sand-y8-stride.patch
+	leandros-v4l2-pts-reorder.patch
 	"
 builddir="$srcdir/ffmpeg-$_ffver"
 
