@@ -20,8 +20,9 @@ for a in $(ls /w/in | grep -v '^distfiles$'); do
   fi
   # a published name-version is immutable (LeandrOS locks pin its sha256; CI rebuilds every package on every push and the
   # rebuild is not bit-identical): keep the live file, add only versions that are not published yet
+  # an arch with no new packages (SKIPPED marker) just keeps its live files; the glob guard below tolerates no match
   # -dbg packages stay off Pages (size cap); the distfiles job uploads them to a Release
-  for f in /w/in/"$a"/*.apk; do case "$(basename "$f")" in *-dbg-*) continue ;; esac; [ -e "$D/$(basename "$f")" ] || cp "$f" "$D/"; done
+  for f in /w/in/"$a"/*.apk; do [ -f "$f" ] || continue; case "$(basename "$f")" in *-dbg-*) continue ;; esac; [ -e "$D/$(basename "$f")" ] || cp "$f" "$D/"; done
   cd "$D"
   # prune: newest $KEEP versions per package
   apk index -q -o /tmp/unsigned.tar.gz ./*.apk
