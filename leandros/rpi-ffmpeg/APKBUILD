@@ -38,7 +38,6 @@ subpackages="$pkgname-libs $pkgname-tools $pkgname-dev $pkgname-dbg"
 options="!check"
 source="rpi-ffmpeg-$_commit.tar.gz::https://codeload.github.com/jc-kynesim/rpi-ffmpeg/tar.gz/$_commit
 	leandros-offsets-realloc.patch
-	leandros-offsets-realloc.patch
 	leandros-sand-y8-stride.patch"
 builddir="$srcdir/rpi-ffmpeg-$_commit"
 
