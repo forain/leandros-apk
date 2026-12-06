@@ -173,13 +173,11 @@ build() {
 		-Dglvnd=disabled \
 		-Dshared-glapi=enabled \
 		-Dopengl=true \
-		-Dgles1=disabled \
+		-Dgles1=enabled \
 		-Dgles2=enabled \
 		-Degl=enabled \
 		-Dgallium-rusticl=false \
 		-Dgallium-va=disabled \
-		-Dgallium-vdpau=disabled \
-		-Dgallium-xa=disabled \
 		-Dlmsensors=disabled \
 		-Dlibunwind=disabled \
 		-Dselinux=false \
