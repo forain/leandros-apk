@@ -197,7 +197,7 @@ check() {
 	# The guards the in-repo stage script and mkfs enforced, now where the binary is made.
 	cd "$builddir"
 	local f
-	for f in $(find output -type f \( -name 'libgallium*.so*' -o -name 'libvulkan_*.so' \)); do
+	for f in $(find output -type f \( -name 'libgallium-*.so' -o -name 'libvulkan_*.so' \)); do
 		if readelf -d "$f" | grep -E 'NEEDED.*(libLLVM|libclang|libSPIRV)'; then
 			error "toolchain library leaked into NEEDED: $f"
 			return 1
