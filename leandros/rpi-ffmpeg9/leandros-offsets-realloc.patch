@@ -1,0 +1,20 @@
+--- a/libavcodec/v4l2_req_hevc_vx.c	2026-12-03 15:46:28.413181554 -0300
++++ b/libavcodec/v4l2_req_hevc_vx.c	2026-12-03 15:46:28.413981788 -0300
+@@ -313,8 +313,7 @@
+ static int offsets_add(V4L2MediaReqDescriptor *const rd, const size_t n, const unsigned * const offsets)
+ {
+     if (rd->num_offsets + n > rd->alloced_offsets) {
+-        size_t n2 = rd->alloced_slices == 0 ? 128 : rd->alloced_slices * 2;
+-        void * p2;
++        size_t n2 = rd->alloced_offsets == 0 ? 128 : rd->alloced_offsets * 2;
+         while (rd->num_offsets + n > n2)
+             n2 *= 2;
+         if (av_reallocp_array(&rd->offsets, n2, sizeof(*rd->offsets))) {
+@@ -322,7 +321,6 @@
+             rd->num_offsets = 0;
+             return AVERROR(ENOMEM);
+         }
+-        rd->offsets = p2;
+         rd->alloced_offsets = n2;
+     }
+     for (size_t i = 0; i != n; ++i)

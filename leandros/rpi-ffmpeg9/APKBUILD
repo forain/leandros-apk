@@ -1,0 +1,198 @@
+# Maintainer: forain <forain@users.noreply.github.com>
+# FFmpeg 9.1 (Alpine's tarball, patches and configure line) + the Raspberry Pi patch set (jc-kynesim/rpi-ffmpeg
+# test/9.0.3/main 3d2e4f437aa9 rebased onto n9.1, see mkpatch.sh): V4L2 request HEVC hwaccel, DRM_PRIME hevc_v4l2m2m,
+# SAND pixel formats. Sonames equal Alpine's ffmpeg 9.1 (libavcodec.so.63 ...), so -libs provides and replaces the
+# ffmpeg-lib* names and every Alpine consumer (Firefox, mpv, ...) gets the Pi paths. aarch64 only.
+pkgname=rpi-ffmpeg9
+_ffver=9.1
+pkgver=9.1_git20261201
+_alpver=9.1-r0
+pkgrel=0
+pkgdesc="FFmpeg 9.1 with Raspberry Pi V4L2 DRM_PRIME, V4L2-request HEVC and SAND support (jc-kynesim/rpi-ffmpeg)"
+url="https://github.com/jc-kynesim/rpi-ffmpeg"
+arch="aarch64"
+license="GPL-2.0-or-later AND LGPL-2.1-or-later"
+depends="$pkgname-libs=$pkgver-r$pkgrel $pkgname-tools=$pkgver-r$pkgrel"
+makedepends="
+	alsa-lib-dev
+	aom-dev
+	bzip2-dev
+	coreutils
+	dav1d-dev
+	eudev-dev
+	fontconfig-dev
+	freetype-dev
+	fribidi-dev
+	harfbuzz-dev
+	ladspa-dev
+	lame-dev
+	libass-dev
+	libbluray-dev
+	libdrm-dev
+	libdvdnav-dev
+	libdvdread-dev
+	libjxl-dev
+	libopenmpt-dev
+	libplacebo-dev
+	librist-dev
+	libsrt-dev
+	libssh-dev
+	libtheora-dev
+	libva-dev
+	libvdpau-dev
+	libvorbis-dev
+	libvpx-dev
+	libwebp-dev
+	libxfixes-dev
+	libxml2-dev
+	lilv-dev
+	linux-headers
+	nasm
+	openssl-dev
+	opus-dev
+	perl-dev
+	pulseaudio-dev
+	rav1e-dev
+	sndio-dev
+	soxr-dev
+	svt-av1-dev
+	v4l-utils-dev
+	vidstab-dev
+	vulkan-loader-dev
+	x264-dev
+	x265-dev
+	xvidcore-dev
+	zeromq-dev
+	zimg-dev
+	zlib-dev
+	"
+subpackages="$pkgname-libs $pkgname-tools $pkgname-dev $pkgname-dbg"
+options="!check"
+source="https://ffmpeg.org/releases/ffmpeg-$_ffver.tar.xz
+	rpi-ffmpeg-9.1.patch
+	add-av_stream_get_first_dts-for-chromium.patch
+	posix-ioctl.patch
+	leandros-offsets-realloc.patch
+	leandros-sand-y8-stride.patch
+	"
+builddir="$srcdir/ffmpeg-$_ffver"
+
+prepare() {
+	default_prepare
+	# ABI guard: the Pi SAND pixel formats must come after every upstream format, so the values Alpine's 9.1
+	# headers have (CUARRAY=267, XYZP12BE=269) stay the same.
+	cat > "$srcdir/abi.c" <<-C
+	#include "libavutil/pixfmt.h"
+	_Static_assert(AV_PIX_FMT_CUARRAY == 267, "AV_PIX_FMT_CUARRAY moved");
+	_Static_assert(AV_PIX_FMT_XYZP12BE == 269, "AV_PIX_FMT_XYZP12BE moved");
+	_Static_assert(AV_PIX_FMT_SAND128 == 270, "AV_PIX_FMT_SAND128 not after the upstream formats");
+	int main(void) { return 0; }
+	C
+	${CC:-gcc} -I"$builddir" -fsyntax-only "$srcdir/abi.c" || { echo "pixfmt ABI guard failed"; return 1; }
+}
+
+build() {
+	./configure \
+		--prefix=/usr \
+		--disable-librtmp \
+		--disable-lzma \
+		--disable-static \
+		--disable-stripping \
+		--disable-doc \
+		--disable-ffplay \
+		--enable-debug \
+		--enable-avfilter \
+		--enable-gpl \
+		--enable-ladspa \
+		--enable-libaom \
+		--enable-libass \
+		--enable-libbluray \
+		--enable-libdav1d \
+		--enable-libdrm \
+		--enable-libdvdnav \
+		--enable-libdvdread \
+		--enable-libfontconfig \
+		--enable-libfreetype \
+		--enable-libfribidi \
+		--enable-libharfbuzz \
+		--enable-libjxl \
+		--enable-libmp3lame \
+		--enable-libopenmpt \
+		--enable-libopus \
+		--enable-libplacebo \
+		--enable-libpulse \
+		--enable-librav1e \
+		--enable-librist \
+		--enable-libsoxr \
+		--enable-libsrt \
+		--enable-libssh \
+		--enable-libsvtav1 \
+		--enable-libtheora \
+		--enable-libv4l2 \
+		--enable-libvidstab \
+		--enable-libvorbis \
+		--enable-libvpx \
+		--enable-libwebp \
+		--enable-libx264 \
+		--enable-libx265 \
+		--enable-libxcb \
+		--enable-libxml2 \
+		--enable-libxvid \
+		--enable-libzimg \
+		--enable-libzmq \
+		--disable-lto \
+		--enable-lv2 \
+		--enable-openssl \
+		--enable-pic \
+		--enable-pthreads \
+		--enable-shared \
+		--enable-sndio \
+		--enable-vaapi \
+		--enable-vdpau \
+		--enable-version3 \
+		--enable-vulkan \
+		--enable-v4l2-request \
+		--enable-libudev \
+		--enable-sand \
+		--optflags="-O3"
+	make -j"${JOBS:-4}"
+}
+
+package() {
+	make DESTDIR="$pkgdir" install
+	rm -rf "$pkgdir"/usr/share
+}
+
+libs() {
+	pkgdesc="$pkgdesc (shared libraries: libavcodec.so.63 etc.)"
+	depends=""
+	provider_priority=100
+	_names="ffmpeg-libavcodec ffmpeg-libavdevice ffmpeg-libavfilter ffmpeg-libavformat ffmpeg-libavutil ffmpeg-libswresample ffmpeg-libswscale ffmpeg-libs"
+	provides=""
+	for _n in $_names; do provides="$provides $_n=$_alpver"; done
+	replaces="$_names rpi-ffmpeg-libs"
+	amove usr/lib/lib*.so.*
+}
+
+tools() {
+	pkgdesc="$pkgdesc (ffmpeg and ffprobe)"
+	depends=""
+	provides="ffmpeg=$_alpver"
+	provider_priority=100
+	replaces="ffmpeg rpi-ffmpeg-tools"
+	amove usr/bin
+}
+
+dev() {
+	default_dev
+	replaces="ffmpeg-dev rpi-ffmpeg-dev"
+}
+
+sha512sums="
+9f1578270ebe924fad8309d254b6adbef9a710d0d5a8a78628b94ef01ae0f8ce9286a780901d9aa37f663d26c685acffaa8f4c2d6ffce956a06b6a0928d2cf96  ffmpeg-9.1.tar.xz
+3985d04f111533a8e9b2a12706bafd6f27709667eb4a3a3fb4ac5ff5c25f700a31082352c54c4b50374d6eaddc4091f5d5ab7262296de2e38225643d22e110d9  rpi-ffmpeg-9.1.patch
+0c2284bc053c92478ce6e3665e03273cb93926534c6f927eb60e060c7770c68dca12724853adbcac03c4a58df81f2de938d54e82f43c7e789d345bed872ffc69  add-av_stream_get_first_dts-for-chromium.patch
+790b3ea796855f0572531eec8bb436f8ae2b894e29ea7fa2bf7fcddbbc1a58da5c403b366bc116729b92da54ca6d74c82df3bb71c5069e41ae8540a38f7151ae  posix-ioctl.patch
+6c0596bc58558d6feb2a4a63bc5ff8f94b68c64e13a344546965ee33851187f3d53453d334dbfcef5dded976c0e822a06359d99ee75a0deae9e1f354a62f7d6a  leandros-offsets-realloc.patch
+8e6ab82a206564b432f5a23d0f063769938615ed125a7e5140c59b90fe0fb673b1e0662357c4ffec74f8059ac9c7ae26a95e613f54bf08fdb894579b39d622b4  leandros-sand-y8-stride.patch
+"
