@@ -5,6 +5,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      pkgs:
+        description: 'Space-separated packages to build (empty = all)'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -18,15 +23,47 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.m.outputs.matrix }}
+      any: ${{ steps.m.outputs.any }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - id: m
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          INPUT_PKGS: ${{ inputs.pkgs }}
         run: |
-          pkgs=$(ls leandros | jq -R . | jq -sc .)
+          # Build only the packages whose directory changed; a change under ci/ or .github/ rebuilds everything.
+          all=$(ls leandros)
+          case "$EVENT" in
+            workflow_dispatch) sel="${INPUT_PKGS:-$all}" ;;
+            pull_request) from="$BASE" ;;
+            *) from="$BEFORE" ;;
+          esac
+          if [ "$EVENT" != workflow_dispatch ]; then
+            if [ -n "$from" ] && [ "${from#0000000}" = "$from" ] && git cat-file -e "$from^{commit}" 2>/dev/null; then
+              changed=$(git diff --name-only "$from" HEAD)
+            else
+              changed=ALL
+            fi
+            if [ "$changed" = ALL ] || echo "$changed" | grep -qE '^(ci/|\.github/)'; then
+              sel="$all"
+            else
+              sel=""
+              for p in $all; do echo "$changed" | grep -q "^leandros/$p/" && sel="$sel $p"; done
+            fi
+          fi
+          pkgs=$(printf '%s\n' $sel | grep . | jq -R . | jq -sc .)
+          echo "building: $pkgs"
+          echo "any=$([ "$pkgs" != '[]' ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "matrix={\"pkg\":$pkgs,\"arch\":[\"x86_64\",\"aarch64\"]}" >> "$GITHUB_OUTPUT"
 
   build:
     needs: plan
+    if: needs.plan.outputs.any == 'true'
+    timeout-minutes: 120
     name: build (${{ matrix.pkg }}, ${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     # pushes to main sign with the real key (Environment publish, main only); PR builds use a throwaway key
@@ -57,10 +94,10 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - run: test "${{ needs.build.result }}" = success
+      - run: test "${{ needs.build.result }}" = success -o "${{ needs.build.result }}" = skipped
 
   assemble:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build.result == 'success'
     needs: build
     runs-on: ubuntu-latest
     environment: publish
@@ -98,7 +135,7 @@ jobs:
 
   distfiles:
     needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -117,4 +154,14 @@ jobs:
             --notes "Append-only archive of every upstream source tarball used by the packages (GPL source availability)."
           for f in in/distfiles/*; do
             [ -f "$f" ] && gh release upload distfiles "$f" 2>&1 | grep -v 'already exists' || true
+          done
+          # debug-info packages are too big for Pages: one Release per package version, asset names carry the arch
+          for f in in/*/*-dbg-*.apk; do
+            [ -f "$f" ] || continue
+            arch=$(basename "$(dirname "$f")"); b=$(basename "$f" .apk)
+            tag="dbg-$(echo "$b" | sed 's/-dbg-/-/')"
+            gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --title "$tag" \
+              --notes "Split debug info (-dbg) of $b; not published on Pages (size cap)."
+            cp "$f" "/tmp/$b.$arch.apk"
+            gh release upload "$tag" "/tmp/$b.$arch.apk" 2>&1 | grep -v 'already exists' || true
           done
