@@ -10,7 +10,7 @@
 # provider_priority. The document portal (FUSE, unused on LeandrOS) is not shipped.
 pkgname=xdg-desktop-portal-leandros
 _pkgname=xdg-desktop-portal
-pkgver=1.22.0
+pkgver=1.22.2
 pkgrel=0
 pkgdesc="Desktop integration portal with the LeandrOS Camera/PipeWire loop-leave fix"
 url="https://github.com/flatpak/xdg-desktop-portal"
@@ -64,6 +64,6 @@ package() {
 }
 
 sha512sums="
-c37319e84d8830e19e1fe4dd21d909c2fd9d7a9deb2720d3f83d33bbe00bac4c22e49018c1c8be0d0c4c038a9a236748ba03c73d2f1351de7bf9ad4fbffee4c8  $_pkgname-$pkgver.tar.xz
+810aa4ef1b4bca089e48694e363cb8e4037b07a51e96068aca61f8c856bea9eb6a02ea47174799ef14f096c016432f9d8e8f0d5cddc5fb65dd89092d2ea727a7  xdg-desktop-portal-1.22.2.tar.xz
 8fd6cda048bda51faa3853d7fe94706631b12a71b18475940aff1a95922a5d44fbf73b3146b97ec3869e01e9c643f70178fd350c8692ea0d0e64705cc0004a8d  leandros-camera-loop-leave.patch
 "
