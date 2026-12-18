@@ -1,0 +1,15 @@
+# The Pi patch set is rebased by hand (mkpatch.sh) and the sonames must equal Alpine's ffmpeg: issue only, no PR.
+# Watches Alpine edge community/ffmpeg (the FFmpeg version we track).
+[upstream]
+kind = "alpine"
+aport = "community/ffmpeg"
+
+[recipe]
+var = "_ffver"
+
+[policy]
+mode = "issue"
+auto_levels = []
+
+[pin]
+skip = []

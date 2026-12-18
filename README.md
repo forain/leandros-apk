@@ -45,3 +45,15 @@ Add a package: create `leandros/<name>/APKBUILD` (with `sha512sums`), open a PR,
 
 Recipes: MIT (LICENSE). Packaged software keeps its own license; see [SOURCES.md](SOURCES.md) for source availability
 (GPL).
+
+## Automatic updates
+
+`.github/workflows/autoupdate.yml` runs daily (and on `workflow_dispatch`): `ci/autoupdate/detect.py` compares every
+`leandros/<pkg>/autoupdate.toml` upstream with the recipe (apk version semantics), `bump.py` rewrites the recipe in an
+`alpine:edge` container (real checksum fetch, patches re-applied, already-upstream patches dropped, sha512 cross-check
+against Alpine's APKBUILD), the bump is built and tested through `build.yml`, and a PR `autoupdate/<pkg>` is opened.
+Policy per package (`[policy] mode` in `autoupdate.toml`): `auto` merges the PR itself when build + tests passed and
+the bump level is in `auto_levels` (then dispatches the publish), `manual` leaves the PR for a human, `issue` only
+opens an issue. A bump that cannot be applied opens or refreshes an issue and is not proposed. Without a GitHub App the
+workflow uses `GITHUB_TOKEN`; set the variable `AUTOUPDATE_APP_ID` (+ secret `AUTOUPDATE_APP_KEY`) to switch to App mode.
+Variable `AUTOUPDATE_ENABLED=false` stops it.

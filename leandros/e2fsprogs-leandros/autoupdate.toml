@@ -1,0 +1,16 @@
+# On-disk format + undo-durability patches the installer's shrink relies on: always a PR, never auto-merged.
+[upstream]
+kind = "github-tags"
+repo = "tytso/e2fsprogs"
+regex = '^v(\d+\.\d+\.\d+)$'
+
+[recipe]
+var = "pkgver"
+alpine = "main/e2fsprogs"
+
+[policy]
+mode = "manual"
+auto_levels = []
+
+[pin]
+skip = []

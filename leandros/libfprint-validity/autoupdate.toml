@@ -1,0 +1,19 @@
+# libfprint + upstream MR !626 (validity driver), pinned at _mrcommit. Always a PR (enrolled prints and -setup data
+# can only be judged on the laptop). MR merged -> drop the patch and the pcapng source, base = merge commit.
+# MR head moved -> regenerate the patch. A patch that no longer applies opens/refreshes an issue and does not bump.
+[upstream]
+kind = "gitlab-mr"
+host = "gitlab.freedesktop.org"
+project = "libfprint/libfprint"
+iid = 626
+
+[recipe]
+var = "_mrcommit"
+base_var = "_basecommit"
+
+[policy]
+mode = "manual"
+auto_levels = []
+
+[pin]
+skip = []

@@ -1,0 +1,25 @@
+# Mesa: kernel-facing (DRM uAPI of our virtio-gpu/v3d/i915/nouveau drivers). Auto only for patch releases and only
+# when Alpine edge already ships the same version (source sha512 cross-check); everything else is a PR to review.
+[upstream]
+kind = "gitlab-tags"
+host = "gitlab.freedesktop.org"
+project = "mesa/mesa"
+regex = '^mesa-(\d+\.\d+\.\d+)$'
+anitya = 1970
+
+[recipe]
+var = "pkgver"
+alpine = "main/mesa"
+alpine_vars = ["_llvmver", "_paste_version", "_proc_macro2_version", "_quote_version", "_syn_version", "_unicode_ident_version", "_rustc_hash_version"]
+text_subs = [
+  { file = "APKBUILD", from = "# Mesa {from} for LeandrOS", to = "# Mesa {to} for LeandrOS" },
+  { file = "../../README.md", from = "Mesa {from} with LeandrOS", to = "Mesa {to} with LeandrOS" },
+]
+
+[policy]
+mode = "auto"                    # auto | manual | issue | off   (manual = PR only, a human merges)
+auto_levels = ["patch"]          # other levels become manual
+require_alpine_match = true      # no Alpine cross-check -> manual
+
+[pin]
+skip = []

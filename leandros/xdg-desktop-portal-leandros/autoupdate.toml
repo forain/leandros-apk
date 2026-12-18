@@ -1,0 +1,18 @@
+# Userland, Alpine-derived: patch and minor releases auto-merge once build + tests pass. Odd minors are dev series.
+[upstream]
+kind = "github-releases"
+repo = "flatpak/xdg-desktop-portal"
+regex = '^(\d+\.\d+\.\d+)$'
+stable = "even-minor"
+
+[recipe]
+var = "pkgver"
+alpine = "community/xdg-desktop-portal"
+
+[policy]
+mode = "auto"
+auto_levels = ["patch", "minor"]
+require_alpine_match = false
+
+[pin]
+skip = []

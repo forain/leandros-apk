@@ -2,3 +2,5 @@ out/
 in/
 site/
 *.rsa
+__pycache__/
+.au/

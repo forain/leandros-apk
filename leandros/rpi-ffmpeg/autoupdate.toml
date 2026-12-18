@@ -1,0 +1,19 @@
+# Snapshot of the jc-kynesim/rpi-ffmpeg 8.1 branch (no LeandrOS consumer, not in any world). The pinned commit is not
+# an ancestor of the branch heads (they are rebased), so detection only proposes a head that is "ahead" of it; until
+# the pin sits on a tracked branch nothing is proposed. Repoint `branch` after a manual re-pin.
+[upstream]
+kind = "git-branch"
+repo = "jc-kynesim/rpi-ffmpeg"
+branch = "test/8.1.2/main"
+base_version = "8.1"
+
+[recipe]
+var = "pkgver"
+commit_var = "_commit"
+
+[policy]
+mode = "auto"
+auto_levels = ["patch"]
+
+[pin]
+skip = []
