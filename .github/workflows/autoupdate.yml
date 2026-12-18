@@ -1,15 +1,10 @@
 name: autoupdate
 
-# Detect newer upstream versions, bump the recipe, open one PR per
-# package on autoupdate/<pkg>, merge the auto-policy ones once they pass, then dispatch the publish.
-#
-# Token mode (default, no GitHub App): everything runs with GITHUB_TOKEN. PRs/merges made by GITHUB_TOKEN do not trigger
-# workflows, so this run dispatches build.yml (build + package tests + ci-ok) on autoupdate/<pkg>; `gh pr merge --auto
-# --squash` lets GitHub merge only once the required check is green; afterwards this run dispatches build.yml with
-# publish=true on the base branch.
-# App mode: set the repository variable AUTOUPDATE_APP_ID (+ secret AUTOUPDATE_APP_KEY) and the repo setting
-# allow_auto_merge. PRs then come from the App, run the normal PR CI, `gh pr merge --auto` waits for it and the merge
-# push publishes; the in-run build is skipped. Switching back = delete the variable.
+# Detect newer upstream versions, bump the recipe on autoupdate/<pkg> (from current main), dispatch build.yml on that
+# branch (build + package tests + the required ci-ok check), and only if ci-ok on that exact sha is green fast-forward
+# main to it (git push <sha>:main, never forced; main moved -> rebase + re-run CI, bounded), then dispatch the publish
+# and delete the branch. No pull requests. A failing bump opens/refreshes an issue and never touches main.
+# Needs main's branch protection to accept the Actions push: required ci-ok is satisfied by the branch sha, so no bypass.
 # Kill switch: repository variable AUTOUPDATE_ENABLED=false.
 on:
   schedule:
@@ -41,7 +36,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: read
       issues: read
     outputs:
       matrix: ${{ steps.d.outputs.matrix }}
@@ -89,7 +83,7 @@ jobs:
             docker pull -q "$img" >/dev/null
             docker run --rm -v "$PWD:/w" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" "$img" sh /w/ci/autoupdate/bump-in-alpine.sh
           fi
-      - name: commit and push autoupdate/${{ matrix.pkg }}
+      - name: commit and push autoupdate/${{ matrix.pkg }} (from current main)
         env:
           GH_TOKEN: ${{ github.token }}
           PKG: ${{ matrix.pkg }}
@@ -150,38 +144,28 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 200
     permissions:
-      contents: write # gh pr merge
-      pull-requests: write
+      contents: write # fast-forward main, delete autoupdate/<pkg>
       issues: write
-      actions: write # dispatch build.yml (CI on the PR branch, then the publish)
+      actions: write # dispatch build.yml (CI on the branch, then the publish)
     strategy:
       fail-fast: false
       max-parallel: 3
       matrix: ${{ fromJSON(needs.gather.outputs.pkgs) }}
     steps:
-      - id: app
-        if: vars.AUTOUPDATE_APP_ID != ''
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        with:
-          app-id: ${{ vars.AUTOUPDATE_APP_ID }}
-          private-key: ${{ secrets.AUTOUPDATE_APP_KEY }}
-          permission-contents: write
-          permission-pull-requests: write
-          permission-issues: write
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: bump-*
           path: bumps
-      - name: PR / merge / publish ${{ matrix.pkg }}
+      - name: land / publish ${{ matrix.pkg }}
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           BASE: ${{ github.ref_name }}
           RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           DRY_RUN: ${{ inputs.dry_run }}
-          AU_MODE: ${{ vars.AUTOUPDATE_APP_ID != '' && 'app' || 'token' }}
-        run: python3 -I ci/autoupdate/pr.py "${{ matrix.pkg }}" bumps
+        run: python3 -I ci/autoupdate/land.py "${{ matrix.pkg }}" bumps

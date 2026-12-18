@@ -155,12 +155,6 @@ def detect_one(pkg):
 
 def already_proposed(c):
     pkg, to = c["pkg"], c["to"]
-    title = C.pr_title(pkg, to)
-    r = C.gh("pr", "list", "--state", "all", "--head", "autoupdate/" + pkg, "--json", "state,title,mergedAt", check=False)
-    if r.returncode == 0:
-        for p in json.loads(r.stdout or "[]"):
-            if p["title"] == title and (p["state"] == "OPEN" or not p["mergedAt"]):
-                return "PR already %s" % p["state"].lower()
     r = C.gh("issue", "list", "--state", "open", "--label", "autoupdate", "--json", "title", check=False)
     if r.returncode == 0:
         for i in json.loads(r.stdout or "[]"):
@@ -172,7 +166,7 @@ def already_proposed(c):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--pkgs", default="")
-    ap.add_argument("--open-prs", action="store_true", help="drop candidates already proposed (needs gh)")
+    ap.add_argument("--open-prs", action="store_true", help="drop candidates with an open issue (needs gh)")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--out")
     ap.add_argument("--json", action="store_true")
