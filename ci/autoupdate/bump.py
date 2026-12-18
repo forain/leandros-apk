@@ -120,7 +120,7 @@ def bump_mr(pkg, cand, cfg, res):
                               "to the merge commit; retire this package once Alpine ships a libfprint with the driver"
                               % (cfg["upstream"]["iid"], cand["merge_commit"][:12]))
         tp = os.path.join(d, "autoupdate.toml")
-        t = open(tp).read().replace('mode = "manual"', 'mode = "off"   # MR merged upstream; retire the package')
+        t = open(tp).read().replace('mode = "auto"', 'mode = "off"   # MR merged upstream; retire the package')
         open(tp, "w").write(t)
     else:
         sh("git clone -q --filter=blob:none --no-checkout https://%s/%s.git /tmp/lf" % (cfg["upstream"]["host"], cfg["upstream"]["project"]))
@@ -213,9 +213,6 @@ def main():
             if auto and cand["require_alpine_match"] and not res["crosscheck"]:
                 auto = False
                 res["reasons"].append("no Alpine cross-check: PR only")
-            if auto and res["dropped_patches"]:
-                auto = False
-                res["reasons"].append("a patch was dropped as already upstream: review before merging")
             res["decision"] = "auto" if auto else "manual"
     except BumpError as e:
         res.update(status="failed", error=str(e))

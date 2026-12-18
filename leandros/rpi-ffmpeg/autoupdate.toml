@@ -13,7 +13,7 @@ commit_var = "_commit"
 
 [policy]
 mode = "auto"
-auto_levels = ["patch"]
+auto_levels = ["patch", "minor", "major"]
 
 [pin]
 skip = []

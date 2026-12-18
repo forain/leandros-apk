@@ -129,6 +129,8 @@ def main():
          "-f", "output[summary]=Build and package tests for this exact head ran in " + RUN_URL)
     if not ok:
         C.gh("pr", "comment", num, "--body", "Build or tests failed in the autoupdate run: %s" % RUN_URL, check=False)
+        upsert_issue(pkg, "autoupdate: %s: bump to %s failed to build" % (pkg, to),
+                     "Build or package tests failed for PR #%s (`%s` -> `%s`); it was not merged." % (num, b["from"], to))
         return 0
     if b["decision"] != "auto" or DRY:
         return 0

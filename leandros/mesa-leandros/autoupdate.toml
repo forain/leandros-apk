@@ -1,5 +1,4 @@
-# Mesa: kernel-facing (DRM uAPI of our virtio-gpu/v3d/i915/nouveau drivers). Auto only for patch releases and only
-# when Alpine edge already ships the same version (source sha512 cross-check); everything else is a PR to review.
+# Policy "auto" for every package (user decision 2026-12-18): a bump merges only when build + package tests pass in the run.
 [upstream]
 kind = "gitlab-tags"
 host = "gitlab.freedesktop.org"
@@ -18,8 +17,8 @@ text_subs = [
 
 [policy]
 mode = "auto"                    # auto | manual | issue | off   (manual = PR only, a human merges)
-auto_levels = ["patch"]          # other levels become manual
-require_alpine_match = true      # no Alpine cross-check -> manual
+auto_levels = ["patch", "minor", "major"]
+require_alpine_match = false
 
 [pin]
 skip = []

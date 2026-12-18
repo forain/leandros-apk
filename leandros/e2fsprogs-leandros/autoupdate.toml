@@ -1,4 +1,4 @@
-# On-disk format + undo-durability patches the installer's shrink relies on: always a PR, never auto-merged.
+# auto (user decision 2026-12-18); the gate is build + tests in the run.
 [upstream]
 kind = "github-tags"
 repo = "tytso/e2fsprogs"
@@ -9,8 +9,8 @@ var = "pkgver"
 alpine = "main/e2fsprogs"
 
 [policy]
-mode = "manual"
-auto_levels = []
+mode = "auto"
+auto_levels = ["patch", "minor", "major"]
 
 [pin]
 skip = []

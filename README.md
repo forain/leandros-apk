@@ -57,3 +57,8 @@ the bump level is in `auto_levels` (then dispatches the publish), `manual` leave
 opens an issue. A bump that cannot be applied opens or refreshes an issue and is not proposed. Without a GitHub App the
 workflow uses `GITHUB_TOKEN`; set the variable `AUTOUPDATE_APP_ID` (+ secret `AUTOUPDATE_APP_KEY`) to switch to App mode.
 Variable `AUTOUPDATE_ENABLED=false` stops it.
+
+All packages currently use policy `auto` (decision 2026-12-18), including Mesa (every level), e2fsprogs, libfprint-validity
+and rpi-ffmpeg9. The safety gates are automatic: a bump merges only when build + package tests pass in the same run, a
+patch that no longer applies (or a failed build) opens/refreshes an issue instead, and an Alpine sha512 mismatch aborts
+the bump. To make a package PR-only again, set `mode = "manual"` (or `auto_levels`) in its `autoupdate.toml`.

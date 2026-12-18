@@ -11,7 +11,7 @@ alpine = "community/xdg-desktop-portal"
 
 [policy]
 mode = "auto"
-auto_levels = ["patch", "minor"]
+auto_levels = ["patch", "minor", "major"]
 require_alpine_match = false
 
 [pin]

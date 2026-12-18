@@ -1,5 +1,5 @@
-# libfprint + upstream MR !626 (validity driver), pinned at _mrcommit. Always a PR (enrolled prints and -setup data
-# can only be judged on the laptop). MR merged -> drop the patch and the pcapng source, base = merge commit.
+# libfprint + upstream MR !626 (validity driver), pinned at _mrcommit. auto (user decision 2026-12-18).
+
 # MR head moved -> regenerate the patch. A patch that no longer applies opens/refreshes an issue and does not bump.
 [upstream]
 kind = "gitlab-mr"
@@ -12,8 +12,8 @@ var = "_mrcommit"
 base_var = "_basecommit"
 
 [policy]
-mode = "manual"
-auto_levels = []
+mode = "auto"
+auto_levels = ["patch", "minor", "major"]
 
 [pin]
 skip = []
