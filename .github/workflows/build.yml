@@ -18,24 +18,12 @@ on:
         description: 'Space-separated packages to build (empty = all)'
         required: false
         default: ''
-  # called by autoupdate.yml to build + test a bumped commit (throwaway key, never publishes)
-  workflow_call:
-    inputs:
-      pkgs:
-        type: string
-        required: false
-        default: ''
-      ref:
-        description: 'commit to build (empty = the triggering ref)'
-        type: string
-        required: false
-        default: ''
 
 permissions:
   contents: read
 
 concurrency:
-  group: build-${{ github.ref }}${{ inputs.ref && format('-{0}', inputs.ref) || '' }}
+  group: build-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -48,7 +36,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          ref: ${{ inputs.ref }}
       - id: m
         env:
           EVENT: ${{ github.event_name }}
@@ -60,7 +47,7 @@ jobs:
           # Build only the packages whose directory changed; a change under ci/ or .github/ rebuilds everything.
           all=$(ls leandros)
           if [ "$PUBLISH" = true ]; then EVENT=push   # publish dispatch plans exactly like a push
-          elif [ -n "$INPUT_PKGS" ]; then EVENT=workflow_dispatch; fi   # explicit list (dispatch or workflow_call)
+          elif [ -n "$INPUT_PKGS" ]; then EVENT=workflow_dispatch; fi   # explicit package list
           case "$EVENT" in
             workflow_dispatch) sel="${INPUT_PKGS:-$all}" ;;
             pull_request) from="$BASE" ;;
@@ -99,8 +86,6 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.ref }}
       - name: build in alpine:edge
         env:
           ABUILD_PRIVKEY: ${{ (github.event_name == 'push' || inputs.publish == true) && github.ref == 'refs/heads/main' && secrets.ABUILD_PRIVKEY || '' }}

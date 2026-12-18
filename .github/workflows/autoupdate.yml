@@ -1,11 +1,12 @@
 name: autoupdate
 
-# Detect newer upstream versions, bump the recipe, build + test the bump (build.yml via workflow_call), open one PR per
+# Detect newer upstream versions, bump the recipe, open one PR per
 # package on autoupdate/<pkg>, merge the auto-policy ones once they pass, then dispatch the publish.
 #
 # Token mode (default, no GitHub App): everything runs with GITHUB_TOKEN. PRs/merges made by GITHUB_TOKEN do not trigger
-# workflows, so this run builds the bumped branch itself, records the result as the required `ci-ok` check run, merges
-# with `gh pr merge --squash` and dispatches `build.yml` (publish=true) on the base branch.
+# workflows, so this run dispatches build.yml (build + package tests + ci-ok) on autoupdate/<pkg>; `gh pr merge --auto
+# --squash` lets GitHub merge only once the required check is green; afterwards this run dispatches build.yml with
+# publish=true on the base branch.
 # App mode: set the repository variable AUTOUPDATE_APP_ID (+ secret AUTOUPDATE_APP_KEY) and the repo setting
 # allow_auto_merge. PRs then come from the App, run the normal PR CI, `gh pr merge --auto` waits for it and the merge
 # push publishes; the in-run build is skipped. Switching back = delete the variable.
@@ -140,36 +141,19 @@ jobs:
           echo "any_build=$([ "$builds" != '[]' ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
-  # build.yml declares jobs that need contents/pages/id-token write (publish path); a caller must grant at least that
-  # even though none of those jobs run for a workflow_call (they are push/publish only).
-  build:
-    needs: gather
-    if: always() && needs.gather.outputs.any_build == 'true' && !inputs.dry_run && vars.AUTOUPDATE_APP_ID == ''
-    permissions:
-      contents: write
-      pages: write
-      id-token: write
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.gather.outputs.builds) }}
-    uses: ./.github/workflows/build.yml
-    with:
-      pkgs: ${{ matrix.pkg }}
-      ref: ${{ matrix.sha }}
-
   finish:
-    needs: [gather, build]
+    needs: gather
     if: always() && needs.gather.outputs.any == 'true' && !inputs.dry_run
     runs-on: ubuntu-latest
+    timeout-minutes: 200
     permissions:
-      contents: write # gh pr merge, branch delete
+      contents: write # gh pr merge
       pull-requests: write
       issues: write
-      checks: write # the ci-ok check run (token mode)
-      actions: write # dispatch the publish workflow (token mode)
+      actions: write # dispatch build.yml (CI on the PR branch, then the publish)
     strategy:
       fail-fast: false
-      max-parallel: 1
+      max-parallel: 3
       matrix: ${{ fromJSON(needs.gather.outputs.pkgs) }}
     steps:
       - id: app

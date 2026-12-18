@@ -6,16 +6,19 @@
 env: GH_REPO, GH_TOKEN, BASE (branch the PR targets), RUN_ID, RUN_URL, DRY_RUN (true|false),
      AU_MODE (token | app), REQUIRE_BUILD (true|false)
 
-token mode (no GitHub App): PRs made with GITHUB_TOKEN do not trigger CI, so this run's own build result for the
-exact branch head is recorded as the required `ci-ok` check run (checks: write), auto packages are squash-merged
-here and the publish workflow is dispatched (a merge by GITHUB_TOKEN does not trigger the push workflow).
+token mode (no GitHub App): PRs made with GITHUB_TOKEN do not trigger CI, so build.yml is dispatched on the branch
+(workflow_dispatch is allowed); its `ci-ok` check run is the required check on the PR head. Auto packages get
+`gh pr merge --auto --squash`: GitHub merges only when the required checks are green. This run waits for the merge and
+dispatches the publish (a merge by GITHUB_TOKEN does not trigger the push workflow).
 app mode (vars.AUTOUPDATE_APP_ID set): the App token's PRs/merges trigger the normal CI + push publish, so this only
 creates the PR and arms `gh pr merge --auto`.
 """
 import json
 import os
+import calendar
 import re
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common as C
@@ -62,23 +65,24 @@ def close_issues(pkg, to):
         C.gh("issue", "close", str(i["number"]), "--comment", "Resolved by the %s bump (%s)." % (to, RUN_URL), check=False)
 
 
-def build_ok(pkg):
-    """True when both arch legs of this run's build for pkg succeeded."""
-    r = C.gh("api", "--paginate", "repos/%s/actions/runs/%s/jobs?per_page=100" % (REPO, RUN_ID), "--jq",
-             '.jobs[] | [.name, (.conclusion // "none")] | @tsv')
-    seen = {}
-    for line in r.stdout.splitlines():
-        name, concl = line.split("\t")
-        m = re.search(r"\(%s, (x86_64|aarch64)\)$" % re.escape(pkg), name)
-        if m:
-            seen[m.group(1)] = concl
-    print("build legs for %s: %s" % (pkg, seen))
-    return len(seen) == 2 and all(v == "success" for v in seen.values())
-
-
 def branch_sha(pkg):
     r = C.gh("api", "repos/%s/git/ref/heads/autoupdate/%s" % (REPO, pkg), "--jq", ".object.sha")
     return r.stdout.strip()
+
+
+def dispatch_ci(pkg, sha):
+    """Run the repo's real CI (build.yml: build + package tests + ci-ok) on the PR branch; its check runs attach to
+    the PR head. workflow_dispatch is the one event GITHUB_TOKEN may trigger."""
+    t0 = time.time() - 5
+    C.gh("workflow", "run", "build.yml", "--ref", "autoupdate/" + pkg, "-f", "pkgs=" + pkg)
+    for _ in range(30):
+        time.sleep(10)
+        r = C.gh("run", "list", "--workflow", "build.yml", "--branch", "autoupdate/" + pkg, "--event", "workflow_dispatch",
+                 "--json", "databaseId,headSha,createdAt", "--limit", "5", check=False)
+        for x in json.loads(r.stdout or "[]"):
+            if x["headSha"] == sha and calendar.timegm(time.strptime(x["createdAt"], "%Y-%m-%dT%H:%M:%SZ")) >= t0:
+                return str(x["databaseId"])
+    return None
 
 
 def pr_body(b, ok):
@@ -105,10 +109,9 @@ def main():
         return 0
     ensure_labels()
     sha = branch_sha(pkg)
-    ok = None if APP else build_ok(pkg)
     title = C.pr_title(pkg, to)
     lab = "autoupdate:%s" % b["decision"]
-    body = pr_body(b, ok)
+    body = pr_body(b, None)
     r = C.gh("pr", "list", "--state", "open", "--head", "autoupdate/" + pkg, "--json", "number", check=False)
     prs = json.loads(r.stdout or "[]")
     if prs:
@@ -118,30 +121,59 @@ def main():
         out = C.gh("pr", "create", "--base", BASE, "--head", "autoupdate/" + pkg, "--title", title, "--body", body,
                    "--label", "autoupdate", "--label", lab).stdout.strip()
         num = out.rsplit("/", 1)[-1]
-    summary("- %s: PR #%s `%s` (%s, build %s)" % (pkg, num, title, b["decision"], ok))
+    summary("- %s: PR #%s `%s` (%s)" % (pkg, num, title, b["decision"]))
     close_issues(pkg, to)
-    if APP:
+    if APP:  # App-made PRs run the normal PR CI themselves
         if b["decision"] == "auto":
             C.gh("pr", "merge", num, "--auto", "--squash")
         return 0
-    C.gh("api", "repos/%s/check-runs" % REPO, "-f", "name=ci-ok", "-f", "head_sha=" + sha, "-f", "status=completed",
-         "-f", "conclusion=" + ("success" if ok else "failure"), "-f", "output[title]=autoupdate run build",
-         "-f", "output[summary]=Build and package tests for this exact head ran in " + RUN_URL)
-    if not ok:
-        C.gh("pr", "comment", num, "--body", "Build or tests failed in the autoupdate run: %s" % RUN_URL, check=False)
-        upsert_issue(pkg, "autoupdate: %s: bump to %s failed to build" % (pkg, to),
-                     "Build or package tests failed for PR #%s (`%s` -> `%s`); it was not merged." % (num, b["from"], to))
-        return 0
-    if b["decision"] != "auto" or DRY:
-        return 0
-    m = C.gh("pr", "merge", num, "--squash", "--delete-branch", check=False)
-    if m.returncode:
-        summary("- %s: merge FAILED: %s" % (pkg, m.stderr.strip()))
-        return 1
-    summary("- %s: merged PR #%s" % (pkg, num))
-    d = C.gh("workflow", "run", "build.yml", "--ref", BASE, "-f", "publish=true", check=False)
-    summary("- %s: publish dispatched on %s: %s" % (pkg, BASE, "ok" if d.returncode == 0 else d.stderr.strip()))
-    return 0 if d.returncode == 0 else 1
+    run = dispatch_ci(pkg, sha)
+    summary("- %s: CI run %s" % (pkg, ("%s/actions/runs/%s" % (RUN_URL.rsplit("/actions/", 1)[0], run)) if run else "NOT FOUND"))
+    if b["decision"] != "auto" or DRY or not run:
+        return 0 if run or DRY or b["decision"] != "auto" else 1
+    # GitHub itself merges once the required checks (ci-ok on this head) are green; nothing here merges directly
+    C.gh("pr", "merge", num, "--auto", "--squash", check=False)
+    return wait_merge(pkg, num, sha, run, to, b)
+
+
+def wait_merge(pkg, num, sha, run, to, b):
+    deadline = time.time() + int(os.environ.get("WAIT_MIN", "170")) * 60
+    while time.time() < deadline:
+        time.sleep(30)
+        pr = json.loads(C.gh("pr", "view", num, "--json", "state,mergeStateStatus,mergeCommit").stdout)
+        if pr["state"] == "MERGED":
+            merge_sha = (pr.get("mergeCommit") or {}).get("oid", "")
+            summary("- %s: PR #%s merged by GitHub after CI passed (%s)" % (pkg, num, merge_sha[:8]))
+            time.sleep(30)  # a push-triggered publish run (if the merge fired one) must not be duplicated
+            r = C.gh("run", "list", "--event", "push", "--commit", merge_sha, "--json", "databaseId", check=False)
+            if json.loads(r.stdout or "[]"):
+                summary("- %s: push-triggered publish run already exists" % pkg)
+                return 0
+            d = C.gh("workflow", "run", "build.yml", "--ref", BASE, "-f", "publish=true", check=False)
+            summary("- %s: publish dispatched on %s: %s" % (pkg, BASE, "ok" if d.returncode == 0 else d.stderr.strip()))
+            return 0 if d.returncode == 0 else 1
+        if pr["state"] == "CLOSED":
+            summary("- %s: PR #%s was closed unmerged" % (pkg, num))
+            return 0
+        st = json.loads(C.gh("run", "view", run, "--json", "status,conclusion").stdout)
+        if st["status"] == "completed" and st["conclusion"] != "success":
+            C.gh("pr", "merge", num, "--disable-auto", check=False)
+            C.gh("pr", "comment", num, "--body", "CI failed (%s); not merging: %s/actions/runs/%s"
+                 % (st["conclusion"], RUN_URL.rsplit("/actions/", 1)[0], run), check=False)
+            upsert_issue(pkg, "autoupdate: %s: bump to %s failed CI" % (pkg, to),
+                         "CI (build + package tests) failed for PR #%s (`%s` -> `%s`); it was not merged." % (num, b["from"], to))
+            summary("- %s: CI FAILED, PR #%s left open" % (pkg, num))
+            return 0
+        if pr["mergeStateStatus"] == "BEHIND":  # strict required check: main moved, refresh the branch and re-run CI
+            C.gh("pr", "update-branch", num, check=False)
+            sha = branch_sha(pkg)
+            run = dispatch_ci(pkg, sha) or run
+        elif st["status"] == "completed" and pr["mergeStateStatus"] == "CLEAN":
+            C.gh("pr", "merge", num, "--squash", check=False)  # auto-merge was not armed; GitHub still enforces the checks
+        elif pr["mergeStateStatus"] in ("BLOCKED", "UNSTABLE", "UNKNOWN", "HAS_HOOKS") and st["status"] == "completed":
+            C.gh("pr", "merge", num, "--auto", "--squash", check=False)
+    summary("- %s: timed out waiting for PR #%s" % (pkg, num))
+    return 1
 
 
 if __name__ == "__main__":
