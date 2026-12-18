@@ -1,5 +1,8 @@
 # Maintainer: forain <forain@users.noreply.github.com>
-# Alpine's xdg-desktop-portal 1.22.1 (same source and meson options) plus one LeandrOS patch:
+# Alpine's xdg-desktop-portal (same source and meson options) plus LeandrOS patches:
+#   musl-temp-failure-retry.patch     upstream 383383e02538 (PR #2258): include glnx-macros.h in document-portal-fuse.c,
+#                                     TEMP_FAILURE_RETRY is glibc-only (1.22.2 fails to build on musl). Dropped by the
+#                                     autoupdate bump once a release contains it.
 #   leandros-camera-loop-leave.patch  the Camera portal destroyed its PipeWire GSource but never dropped its own
 #                                     reference, so pw_loop_leave() never ran and pw_main_loop_destroy() freed the
 #                                     loop while the main thread still held its recursive mutex. musl keeps owner
@@ -10,7 +13,7 @@
 # provider_priority. The document portal (FUSE, unused on LeandrOS) is not shipped.
 pkgname=xdg-desktop-portal-leandros
 _pkgname=xdg-desktop-portal
-pkgver=1.22.1
+pkgver=1.22.2
 pkgrel=0
 pkgdesc="Desktop integration portal with the LeandrOS Camera/PipeWire loop-leave fix"
 url="https://github.com/flatpak/xdg-desktop-portal"
@@ -40,6 +43,7 @@ subpackages="$pkgname-doc $pkgname-lang"
 options="!check"
 source="https://github.com/flatpak/xdg-desktop-portal/releases/download/$pkgver/$_pkgname-$pkgver.tar.xz
 	leandros-camera-loop-leave.patch
+	musl-temp-failure-retry.patch
 	"
 builddir="$srcdir/$_pkgname-$pkgver"
 
@@ -64,7 +68,8 @@ package() {
 }
 
 sha512sums="
-c37319e84d8830e19e1fe4dd21d909c2fd9d7a9deb2720d3f83d33bbe00bac4c22e49018c1c8be0d0c4c038a9a236748ba03c73d2f1351de7bf9ad4fbffee4c8  $_pkgname-$pkgver.tar.xz
+810aa4ef1b4bca089e48694e363cb8e4037b07a51e96068aca61f8c856bea9eb6a02ea47174799ef14f096c016432f9d8e8f0d5cddc5fb65dd89092d2ea727a7  $_pkgname-$pkgver.tar.xz
 8fd6cda048bda51faa3853d7fe94706631b12a71b18475940aff1a95922a5d44fbf73b3146b97ec3869e01e9c643f70178fd350c8692ea0d0e64705cc0004a8d  leandros-camera-loop-leave.patch
+a925fa654754a6f52c469bad1a90f59765712ba7d349e3fe02bd8e2e310a1d72a324d1e66e3a9979fe985ed13646d06e8cfdcea3c9e7ac1ac1756ddc01215c55  musl-temp-failure-retry.patch
 "
 # retain test
