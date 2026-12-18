@@ -1,7 +1,7 @@
 # Maintainer: forain <forain@users.noreply.github.com>
 # THROWAWAY autoupdate end-to-end test package; removed right after the test.
 pkgname=ztpass
-pkgver=1.0.0
+pkgver=1.0.1
 pkgrel=0
 pkgdesc="autoupdate e2e test"
 url="https://github.com/forain/leandros-apk"
@@ -23,5 +23,5 @@ package() {
 }
 
 sha512sums="
-a2fa5ed5cdb90b56179f9f6254ccdc14291c40e0a8abdfced397a38009c5944bd1d211fe38003a24463aab39ab48af4f0dd84f802e0b4988d2cbbb9c885a28ce  ztpass-1.0.0.tar.gz
+f71b93266ade19cadf5a6b6076ea3ba9e2408817e158348cb9b0004c4e622d0dae2c7435a700769423888017ec49b0b7537a7e7c090a7878f900ea2cc0b497fe  ztpass-1.0.1.tar.gz
 "
