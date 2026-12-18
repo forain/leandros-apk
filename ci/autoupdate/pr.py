@@ -95,7 +95,8 @@ def pr_body(b, ok):
 
 def main():
     pkg, bumps = sys.argv[1], sys.argv[2]
-    b = json.load(open(os.path.join(bumps, "bump-%s" % pkg, "bump.json")))
+    found = [os.path.join(d, f) for d, _, fs in os.walk(bumps) for f in fs if f == "bump-%s.json" % pkg]
+    b = json.load(open(found[0]))
     to = b["to"]
     if b["status"] == "issue":
         upsert_issue(pkg, "autoupdate: %s: %s available (manual rebase)" % (pkg, to),

@@ -109,11 +109,14 @@ jobs:
           jq --arg sha "$(git rev-parse HEAD)" '.sha=$sha' .au/bump.json > .au/b && mv .au/b .au/bump.json
           [ "$DRY" = true ] && exit 0
           git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/autoupdate/$PKG"
+      - name: name the result per package (download-artifact only makes a subdirectory when several match)
+        if: always()
+        run: cp .au/bump.json ".au/bump-${{ matrix.pkg }}.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: bump-${{ matrix.pkg }}
-          path: .au/bump.json
+          path: .au/bump-${{ matrix.pkg }}.json
           if-no-files-found: ignore
 
   gather:
@@ -133,8 +136,8 @@ jobs:
           path: bumps
       - id: g
         run: |
-          pkgs=$(for f in bumps/*/bump.json; do [ -f "$f" ] && jq -r .pkg "$f"; done | jq -R . | jq -sc '.')
-          builds=$(for f in bumps/*/bump.json; do [ -f "$f" ] && jq -c 'select(.status=="ok")|{pkg,sha}' "$f"; done | jq -sc '.')
+          pkgs=$(for f in $(find bumps -name 'bump-*.json'); do jq -r .pkg "$f"; done | jq -R . | jq -sc '.')
+          builds=$(for f in $(find bumps -name 'bump-*.json'); do jq -c 'select(.status=="ok")|{pkg,sha}' "$f"; done | jq -sc '.')
           echo "pkgs={\"pkg\":$pkgs}" >> "$GITHUB_OUTPUT"
           echo "any=$([ "$pkgs" != '[]' ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "builds={\"include\":$builds}" >> "$GITHUB_OUTPUT"
