@@ -16,3 +16,4 @@ require_alpine_match = false
 
 [pin]
 skip = []
+max = "1.22.1"
