@@ -137,7 +137,7 @@ def main():
         summary("- %s: merge FAILED: %s" % (pkg, m.stderr.strip()))
         return 1
     summary("- %s: merged PR #%s" % (pkg, num))
-    d = C.gh("workflow", "run", "build.yml", "--ref", BASE, "-f", "pkgs=" + pkg, "-f", "publish=true", check=False)
+    d = C.gh("workflow", "run", "build.yml", "--ref", BASE, "-f", "publish=true", check=False)
     summary("- %s: publish dispatched on %s: %s" % (pkg, BASE, "ok" if d.returncode == 0 else d.stderr.strip()))
     return 0 if d.returncode == 0 else 1
 
