@@ -1,0 +1,16 @@
+# auto (user decision 2026-12-18); the gate is build + tests in the run.
+[upstream]
+kind = "github-tags"
+repo = "tytso/e2fsprogs"
+regex = '^v(\d+\.\d+\.\d+)$'
+
+[recipe]
+var = "pkgver"
+alpine = "main/e2fsprogs"
+
+[policy]
+mode = "auto"
+auto_levels = ["patch", "minor", "major"]
+
+[pin]
+skip = []

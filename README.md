@@ -45,3 +45,20 @@ Add a package: create `leandros/<name>/APKBUILD` (with `sha512sums`), open a PR,
 
 Recipes: MIT (LICENSE). Packaged software keeps its own license; see [SOURCES.md](SOURCES.md) for source availability
 (GPL).
+
+## Automatic updates
+
+`.github/workflows/autoupdate.yml` runs daily (and on `workflow_dispatch`): `ci/autoupdate/detect.py` compares every
+`leandros/<pkg>/autoupdate.toml` upstream with the recipe (apk version semantics), `bump.py` rewrites the recipe in an
+`alpine:edge` container (real checksum fetch, patches re-applied, already-upstream patches dropped, sha512 cross-check
+against Alpine's APKBUILD), a PR `autoupdate/<pkg>` is opened, `build.yml` (build + package tests, required check `ci-ok`) is dispatched on that branch, and `gh pr merge --auto --squash` lets GitHub merge only when that check is green (branch protection on `main`: `ci-ok` required, up to date).
+Policy per package (`[policy] mode` in `autoupdate.toml`): `auto` arms auto-merge once the PR is opened and
+the bump level is in `auto_levels` (then dispatches the publish), `manual` leaves the PR for a human, `issue` only
+opens an issue. A bump that cannot be applied opens or refreshes an issue and is not proposed. Without a GitHub App the
+workflow uses `GITHUB_TOKEN`; set the variable `AUTOUPDATE_APP_ID` (+ secret `AUTOUPDATE_APP_KEY`) to switch to App mode.
+Variable `AUTOUPDATE_ENABLED=false` stops it.
+
+All packages currently use policy `auto` (decision 2026-12-18), including Mesa (every level), e2fsprogs, libfprint-validity
+and rpi-ffmpeg9. The safety gates are automatic: a bump merges only when build + package tests pass in the same run, a
+patch that no longer applies (or a failed build) opens/refreshes an issue instead, and an Alpine sha512 mismatch aborts
+the bump. To make a package PR-only again, set `mode = "manual"` (or `auto_levels`) in its `autoupdate.toml`.

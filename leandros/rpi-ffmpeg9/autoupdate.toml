@@ -1,0 +1,15 @@
+# auto-attempt (user decision 2026-12-18): the Pi patch set is rebased by hand, so a patch that no longer applies or a failed build opens an issue instead of merging.
+# Watches Alpine edge community/ffmpeg (the FFmpeg version we track).
+[upstream]
+kind = "alpine"
+aport = "community/ffmpeg"
+
+[recipe]
+var = "_ffver"
+
+[policy]
+mode = "auto"
+auto_levels = ["patch", "minor", "major"]
+
+[pin]
+skip = []

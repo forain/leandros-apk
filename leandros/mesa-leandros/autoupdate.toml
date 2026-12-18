@@ -1,0 +1,24 @@
+# Policy "auto" for every package (user decision 2026-12-18): a bump merges only when build + package tests pass in the run.
+[upstream]
+kind = "gitlab-tags"
+host = "gitlab.freedesktop.org"
+project = "mesa/mesa"
+regex = '^mesa-(\d+\.\d+\.\d+)$'
+anitya = 1970
+
+[recipe]
+var = "pkgver"
+alpine = "main/mesa"
+alpine_vars = ["_llvmver", "_paste_version", "_proc_macro2_version", "_quote_version", "_syn_version", "_unicode_ident_version", "_rustc_hash_version"]
+text_subs = [
+  { file = "APKBUILD", from = "# Mesa {from} for LeandrOS", to = "# Mesa {to} for LeandrOS" },
+  { file = "../../README.md", from = "Mesa {from} with LeandrOS", to = "Mesa {to} with LeandrOS" },
+]
+
+[policy]
+mode = "auto"                    # auto | manual | issue | off   (manual = PR only, a human merges)
+auto_levels = ["patch", "minor", "major"]
+require_alpine_match = false
+
+[pin]
+skip = []

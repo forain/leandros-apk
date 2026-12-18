@@ -32,6 +32,8 @@ echo "alpine: $(cat /etc/alpine-release) arch=$ARCH abuild=$(apk info -v abuild)
 cd "/w/leandros/$PKG"
 export JOBS="$(nproc)"
 abuild -F -r
+# optional per-package smoke test (installs the just-built apks from /tmp/repo): ci/smoke/<pkg>.sh
+if [ -f "/w/ci/smoke/$PKG.sh" ]; then echo "smoke: $PKG"; sh "/w/ci/smoke/$PKG.sh" /tmp/repo/leandros; fi
 OUT="/w/out/$ARCH"; mkdir -p "$OUT" /w/out/distfiles
 cp /tmp/repo/leandros/"$ARCH"/*.apk "$OUT/"
 cp /tmp/src/* /w/out/distfiles/ 2>/dev/null || true
