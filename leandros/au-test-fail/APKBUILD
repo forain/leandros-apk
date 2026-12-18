@@ -1,0 +1,23 @@
+# Throwaway package on a test branch only: its check() always fails, to prove a failing bump is never merged.
+pkgname=au-test-fail
+pkgver=1.6
+pkgrel=0
+pkgdesc="autoupdate test package (always fails its tests)"
+url="https://github.com/jqlang/jq"
+arch="x86_64 aarch64"
+license="MIT"
+options="!fortify"
+source=""
+builddir="$srcdir"
+
+build() { :; }
+
+check() {
+	echo "deliberate test failure"
+	return 1
+}
+
+package() {
+	mkdir -p "$pkgdir"/usr/share/au-test
+	echo x > "$pkgdir"/usr/share/au-test/x
+}
