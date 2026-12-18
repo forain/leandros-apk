@@ -23,5 +23,5 @@ package() {
 }
 
 sha512sums="
-0  ztfail-$pkgver.tar.gz
+c96e914d3acee74baaecf506cf140d32c2e71f97b636f4626c1aa1f39bc654f4aa418fd8a9ece7471253d7c140d7c37a4d524c1f271a56afae15f93a434d07eb  ztfail-$pkgver.tar.gz
 "
