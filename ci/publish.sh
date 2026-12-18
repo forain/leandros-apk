@@ -16,8 +16,8 @@ apk add -q alpine-sdk curl openssl
 mkdir -p /root/.abuild /etc/apk/keys
 if [ -z "${PUBLISH_DRY:-}" ]; then
   (umask 077; printf '%s\n' "$ABUILD_PRIVKEY" > "/root/.abuild/$ABUILD_KEYNAME")
-  cp "/w/keys/$ABUILD_KEYNAME.pub" "/etc/apk/keys/"
 fi
+cp /w/keys/*.pub /etc/apk/keys/
 PINNED=/tmp/pinned.txt; : > "$PINNED"; LOCKS_OK=1
 for l in x86_64 aarch64; do
   if curl -fsSL "$LOCK_URL/$l.lock" -o /tmp/l.lock; then
