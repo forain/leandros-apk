@@ -1,0 +1,14 @@
+[upstream]
+kind = "github-tags"
+repo = "forain/leandros-apk"
+regex = '^ztpass-(\d+\.\d+\.\d+)$'
+
+[recipe]
+var = "pkgver"
+
+[policy]
+mode = "auto"
+auto_levels = ["patch", "minor", "major"]
+
+[pin]
+skip = []

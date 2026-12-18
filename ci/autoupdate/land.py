@@ -118,12 +118,27 @@ def wait_run(run):
     return "timed_out"
 
 
-def ci_ok_on(sha):
-    """conclusion of the `ci-ok` check run attached to exactly this sha (None = absent)."""
-    r = C.gh("api", "repos/%s/commits/%s/check-runs?check_name=ci-ok" % (REPO, sha), "--jq",
-             "[.check_runs[]|select(.app.slug==\"github-actions\")|.conclusion]|last", check=False)
-    v = r.stdout.strip()
-    return v if v and v != "null" else None
+def ci_ok_on(sha, run):
+    """Strict gate: `ci-ok` of exactly this run on exactly this sha must be completed+success, and the run's build
+    job(s) must really have succeeded (ci-ok alone also passes when build was skipped). Anything else -> None."""
+    r = C.gh("api", "repos/%s/commits/%s/check-runs?check_name=ci-ok&per_page=100" % (REPO, sha), check=False)
+    try:
+        crs = json.loads(r.stdout or "{}").get("check_runs", [])
+    except ValueError:
+        return None
+    mine = [c for c in crs if c.get("head_sha") == sha and c.get("app", {}).get("slug") == "github-actions"
+            and "/actions/runs/%s/" % run in (c.get("details_url") or "")]
+    if len(mine) != 1 or mine[0].get("status") != "completed" or mine[0].get("conclusion") != "success":
+        return (mine[0].get("conclusion") or mine[0].get("status")) if len(mine) == 1 else None
+    j = C.gh("api", "repos/%s/actions/runs/%s/jobs?per_page=100" % (REPO, run), "--jq",
+             "[.jobs[]|select(.head_sha==\"%s\" and (.name|startswith(\"build\")))|.conclusion]" % sha, check=False)
+    try:
+        builds = json.loads(j.stdout or "[]")
+    except ValueError:
+        return None
+    if not builds or any(x != "success" for x in builds):
+        return "build-not-success"
+    return "success"
 
 
 def main():
@@ -160,7 +175,7 @@ def main():
         url = "%s/actions/runs/%s" % (REPO_URL, run)
         summary("- %s: attempt %d, CI %s on %s" % (pkg, attempt, url, sha[:8]))
         concl = wait_run(run)
-        ok = ci_ok_on(sha) if concl == "success" else None
+        ok = ci_ok_on(sha, run) if concl == "success" else None
         if ok != "success":
             upsert_issue(pkg, "autoupdate: %s: bump to %s failed CI" % (pkg, to),
                          "CI (build + package tests) failed for `%s` -> `%s` (run conclusion %s, ci-ok %s): %s\n\n"
@@ -168,6 +183,9 @@ def main():
             summary("- %s: CI FAILED (%s), main untouched" % (pkg, concl))
             delete_branch(pkg)
             return 0
+        if ok != "success" or git("ls-remote", REMOTE, "refs/heads/autoupdate/" + pkg).stdout.split()[:1] != [sha]:
+            summary("- %s: branch moved or gate not green, not landing" % pkg)
+            return 1
         p = git("push", "-q", REMOTE, "%s:refs/heads/%s" % (sha, BASE), check=False)
         if p.returncode == 0:
             summary("- %s: main fast-forwarded to %s" % (pkg, sha[:8]))
