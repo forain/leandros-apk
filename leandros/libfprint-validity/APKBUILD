@@ -1,0 +1,98 @@
+# Maintainer: forain <forain@users.noreply.github.com>
+# libfprint master 6f9479c3 (1.94.100 development line, 2026-09-02) plus the validity/VCSFW driver of the still
+# unmerged upstream libfprint merge request !626 ("validity: 0x969/0xd51 sensor support", ggiesen):
+#   https://gitlab.freedesktop.org/libfprint/libfprint/-/merge_requests/626
+# MR head PINNED at commit fa2892d9f854a811b1f160c832831858469a01fc (source branch wip/validity-vcsfw-driver, 55 commits).
+# validity-mr626-fa2892d9.patch is `git diff 6f9479c3 fa2892d9` minus the binary test capture tests/validity/custom.pcapng,
+# which is fetched from the pinned commit as a separate source file. It adds the 138a:00ab driver (HP EliteBook 840 G5).
+# Not shipped here, on purpose: the vendor-derived runtime data (libfprint-validity-data) and HP's firmware extension.
+# The -setup subpackage (pulls in fprintd) ships `fprint-validity-setup`, which fetches them only after an interactive
+# y/N consent: data from the pinned libfprint-validity-data commit, and HP SoftPaq sp135736's fwext only for a
+# factory-empty sensor, all sha256-checked. pam_fprintd (Alpine's fprintd-pam) is a Linux-PAM module; LeandrOS's
+# fingerprint PAM step lives in pam-leandros, so it is not packaged here.
+# Same soname (libfprint-2.so.2) as Alpine's libfprint: this package provides and replaces it, so Alpine's fprintd and
+# fprintd-clients link unchanged. No udev rules/hwdb (LeandrOS has no udevd).
+pkgname=libfprint-validity
+_pkgname=libfprint
+pkgver=1.94.100
+_basecommit=6f9479c3d55f847c1b3769f28ceb99227f9858cf
+_mrcommit=fa2892d9f854a811b1f160c832831858469a01fc
+pkgrel=0
+pkgdesc="Library for fingerprint readers, with the Synaptics/Validity VCSFW driver (upstream MR !626)"
+url="https://gitlab.freedesktop.org/libfprint/libfprint/-/merge_requests/626"
+arch="aarch64 x86_64"
+license="LGPL-2.1-or-later"
+makedepends="
+	eudev-dev
+	glib-dev
+	gobject-introspection-dev
+	libgudev-dev
+	libgusb-dev
+	meson
+	openssl-dev
+	pixman-dev
+	"
+checkdepends="
+	py3-cairo
+	py3-gobject3
+	umockdev
+	"
+depends_dev="$pkgname=$pkgver-r$pkgrel"
+provides="libfprint=$pkgver-r$pkgrel"
+provider_priority=100
+replaces="libfprint"
+subpackages="$pkgname-dev $pkgname-setup"
+source="$_pkgname-$_basecommit.tar.gz::https://gitlab.freedesktop.org/libfprint/libfprint/-/archive/$_basecommit/libfprint-$_basecommit.tar.gz
+	validity-mr626-fa2892d9.patch
+	fprint-validity-setup
+	custom.pcapng::https://gitlab.freedesktop.org/libfprint/libfprint/-/raw/$_mrcommit/tests/validity/custom.pcapng
+	"
+builddir="$srcdir/$_pkgname-$_basecommit"
+
+prepare() {
+	default_prepare
+	cp "$srcdir"/custom.pcapng tests/validity/custom.pcapng
+}
+
+build() {
+	abuild-meson \
+		-Dgtk-examples=false \
+		-Ddoc=false \
+		-Dudev_hwdb=disabled \
+		-Dudev_rules=disabled \
+		-Dinstalled-tests=false \
+		output
+	meson compile -C output
+}
+
+check() {
+	# egis_etu905 times out in containers (unrelated to the validity driver); every other test, incl. validity
+	local t
+	t="$(meson test -C output --list | sed 's/^[^ ]* *//; s/^[^:]*://' | grep -vx egis_etu905 | sort -u)"
+	meson test -C output --print-errorlogs --no-stdsplit --timeout-multiplier 5 $t
+}
+
+package() {
+	DESTDIR="$pkgdir" meson install -C output --no-rebuild
+}
+
+setup() {
+	pkgdesc="Consent-gated installer for the vendor-derived data the validity fingerprint driver needs"
+	license="MIT"
+	depends="$pkgname=$pkgver-r$pkgrel fprintd python3 7zip ca-certificates-bundle"
+	install -Dm755 "$srcdir"/fprint-validity-setup "$subpkgdir"/usr/sbin/fprint-validity-setup
+}
+
+dev() {
+	provides="libfprint-dev=$pkgver-r$pkgrel"
+	provider_priority=100
+	replaces="libfprint-dev"
+	default_dev
+}
+
+sha512sums="
+16c7773565628b478f96b69cb23fd7211648d75f2fab5f3375c6ad5a9e991f2614721ab1e64876efe3a25e038517c708d3de40062a8adfccc7a1b43bd97a6b8e  libfprint-6f9479c3d55f847c1b3769f28ceb99227f9858cf.tar.gz
+589d10441722eb8ba0f93cb123d516d72b4ccb03f5edbd49aeb4a909653f8bcf6b4e414e8d492ea03139060a26b9909066239b9eacd1cc7b4d0d44ebe99cc16a  validity-mr626-fa2892d9.patch
+5d7267153c52ddc1930b4f12d284068232112a12913d5d320142cb070f434fc60e93b3d4a3fcaee69d8a4a7c4d5eadbfc2fd20f616762849a30ca546926522cf  fprint-validity-setup
+ec9f5ad44f3f75d1a7bf05254c8bd44d61b25c18f721627f691efe8fbe0d9240494a40e23fc65cb34ea4460112e031f0eb4ab031cd0e2bda5a6fa5596d946c2e  custom.pcapng
+"

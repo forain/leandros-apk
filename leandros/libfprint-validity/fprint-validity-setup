@@ -1,0 +1,118 @@
+#!/bin/sh
+# fprint-validity-setup -- fetch, with your explicit consent, the vendor-derived data that the libfprint
+# "validity" driver (138a:00ab, HP EliteBook 840 G5 and relatives) needs at runtime.
+#
+# Nothing downloaded here is part of the leandros-apk repository or of any package: it is fetched from the
+# upstream/vendor locations below, checked against pinned sha256 sums, and installed to the paths libfprint reads.
+#
+#   fprint-validity-setup            install the runtime data package (libfprint-validity-data)
+#   fprint-validity-setup --fwext    ALSO fetch HP's firmware extension; only when the sensor reported itself
+#                                    factory-empty (see --log)
+#   fprint-validity-setup --dry-run  print what would be downloaded and installed; download nothing, ask nothing
+#   fprint-validity-setup --log FILE fprintd/libfprint log scanned for the "firmware file not found" report
+#                                    (default /var/log/fprintd.log)
+#
+# Environment: FPRINT_ROOT=<dir> installs below <dir> instead of / (testing).
+set -eu
+
+DATA_URL='https://gitlab.freedesktop.org/ggiesen/libfprint-validity-data/-/archive/687c5ea51392582d5bcb1e4fa86eea0832a50c5f/libfprint-validity-data-687c5ea51392582d5bcb1e4fa86eea0832a50c5f.tar.gz'
+DATA_SHA256='4eadaf26fccec6344f9331cc190478e6ef0b829fcb2cd3d630a3434ce450dba7'
+DATA_TOP='libfprint-validity-data-687c5ea51392582d5bcb1e4fa86eea0832a50c5f'
+SP_URL='https://ftp.hp.com/pub/softpaq/sp135501-136000/sp135736.exe'
+SP_SHA256='be83e4cab0db523e66818b9eee9b8bd2c0e9144821bf96cdc162bb73d62ad311'
+FW_NAME='6_07f_hp_cmit_mis_qm.xpfwext'
+FW_MEMBER='src/driver/INF/x64/6_07f_hp_cmit_mis_qm.xpfwext'
+FW_SHA256='2b68b33668215cfc2a08c80a1f2c0e66c4c02927895d70a7d5f237e5201d5d2f'
+DEST="${FPRINT_ROOT:-}/usr/share/libfprint/validity"
+
+want_fw=0; dry=0; log=/var/log/fprintd.log
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --fwext) want_fw=1 ;;
+    --dry-run) dry=1 ;;
+    --log) shift; log="${1:?--log needs a file}" ;;
+    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "fprint-validity-setup: unknown option $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+die() { echo "fprint-validity-setup: $*" >&2; exit 1; }
+
+if [ "$want_fw" = 1 ]; then
+  # The driver reports a missing firmware file only when the sensor actually needs the extension uploaded
+  # (factory-empty / erased flash). A sensor that ever ran HP's Windows driver already holds it: then no download.
+  if ! grep -qE "Firmware file '[^']*\.xpfwext' not found" "$log" 2>/dev/null; then
+    echo "The sensor has not reported that it needs the HP firmware extension (no 'Firmware file ... not found'"
+    echo "in $log). Nothing will be downloaded for --fwext."
+    echo "Run the data setup first, restart fprintd, try to use the reader, then repeat with --fwext if needed."
+    [ "$dry" = 1 ] || exit 3
+  fi
+fi
+
+cat <<TXT
+fprint-validity-setup will download vendor-derived material for the Synaptics/Validity VCSFW fingerprint sensor.
+None of it is distributed by LeandrOS or its package repository.
+
+ 1. libfprint-validity-data (python-validity blobs, MIT generator; the HP payload in it has UNESTABLISHED
+    redistribution terms), a pinned source tarball (sha256 $DATA_SHA256):
+      $DATA_URL
+    It is turned into the runtime data files by its own generator (python3) and installed in
+      $DEST
+TXT
+if [ "$want_fw" = 1 ]; then
+cat <<TXT
+ 2. HP SoftPaq sp135736 (HP's Windows fingerprint driver, ~10.5 MB, sha256 $SP_SHA256):
+      $SP_URL
+    from which only $FW_NAME (sha256 $FW_SHA256)
+    is extracted and installed in $DEST
+    Downloading HP's driver package is subject to HP's licence terms; you accept them by proceeding.
+TXT
+fi
+
+if [ "$dry" = 1 ]; then echo "(dry run: nothing downloaded, nothing installed)"; exit 0; fi
+
+printf 'Download these files and install them now? [y/N] '
+ans=
+read -r ans || ans=
+case "$ans" in y|Y|yes|YES|Yes) ;; *) echo "Declined: nothing was downloaded or installed."; exit 1 ;; esac
+
+command -v python3 >/dev/null 2>&1 || die "python3 is required (apk add python3)"
+[ "$want_fw" = 0 ] || command -v 7z >/dev/null 2>&1 || die "7z is required for --fwext (apk add 7zip)"
+[ "$(id -u)" = 0 ] || [ -n "${FPRINT_ROOT:-}" ] || die "run as root"
+
+tmp="$(mktemp -d /var/tmp/fprint-setup.XXXXXX)"
+trap 'rm -rf "$tmp"' EXIT INT TERM
+
+fetch() { # url dest sha256
+  echo "Downloading $1"
+  wget -q -O "$2" "$1" || die "download failed: $1"
+  got="$(sha256sum "$2" | cut -d' ' -f1)"
+  [ "$got" = "$3" ] || die "sha256 mismatch for $1 (expected $3, got $got); refusing to use it"
+  echo "  sha256 ok"
+}
+
+fetch "$DATA_URL" "$tmp/data.tar.gz" "$DATA_SHA256"
+mkdir "$tmp/data"
+tar -xzf "$tmp/data.tar.gz" -C "$tmp/data"
+src="$tmp/data/$DATA_TOP"
+[ -f "$src/generate_data.py" ] || die "unexpected tarball layout"
+( cd "$src" && python3 -I generate_data.py >/dev/null && python3 -I generate_data.py --verify output/ >/dev/null ) \
+  || die "data generation or HMAC verification failed"
+( cd "$src/output" && find . -name '*.bin' -type f ) > "$tmp/files"
+while read -r f; do
+  install -Dm644 "$src/output/$f" "$DEST/${f#./}" || die "install failed: $f"
+done < "$tmp/files"
+n="$(find "$DEST" -name '*.bin' -type f | wc -l)"
+echo "Installed $n data files in $DEST"
+
+if [ "$want_fw" = 1 ]; then
+  fetch "$SP_URL" "$tmp/sp.exe" "$SP_SHA256"
+  mkdir "$tmp/sp"
+  7z x -y -o"$tmp/sp" "$tmp/sp.exe" "$FW_MEMBER" >/dev/null || die "could not extract $FW_MEMBER"
+  got="$(sha256sum "$tmp/sp/$FW_MEMBER" | cut -d' ' -f1)"
+  [ "$got" = "$FW_SHA256" ] || die "sha256 mismatch for extracted $FW_NAME; refusing to install it"
+  install -Dm644 "$tmp/sp/$FW_MEMBER" "$DEST/$FW_NAME"
+  echo "Installed $DEST/$FW_NAME"
+fi
+echo "Done. Restart fprintd to use the new data."
