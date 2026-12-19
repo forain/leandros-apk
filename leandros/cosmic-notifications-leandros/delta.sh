@@ -10,6 +10,7 @@ INS=$(cat <<'X'
 X
 )
 ins_prepare
+set_arch
 add_desc "LeandrOS: wgpu renderer enabled"
 need '^	default_prepare$' 'libcosmic/wgpu' '^options="net !check"'
 cat $tmp

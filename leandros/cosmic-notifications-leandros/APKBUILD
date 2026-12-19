@@ -7,7 +7,7 @@ pkgname=cosmic-notifications-leandros
 pkgver=1.12.0
 _upstreamver="${pkgver/_beta/-beta.}"
 _upstreamver="${_upstreamver/_p/.}"
-pkgrel=0
+pkgrel=1
 _alpine_pkgrel=0
 provides="cosmic-notifications=$pkgver-r$_alpine_pkgrel"
 replaces="cosmic-notifications"
@@ -17,7 +17,7 @@ url="https://github.com/pop-os/cosmic-notifications"
 # armv7, armhf, x86: DO NOT RE-ENABLE! 32-bit is problematic, often requires carrying patches to fix
 # riscv64: too slow to build
 # ppc64le, s390x: DO NOT RE-ENABLE: rustix fails often on this arch
-arch="aarch64 loongarch64 x86_64"
+arch="aarch64 x86_64"
 license="GPL-3.0-only"
 depends="
 	cosmic-icons

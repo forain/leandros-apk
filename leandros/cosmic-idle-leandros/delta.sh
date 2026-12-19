@@ -1,7 +1,9 @@
 #!/bin/sh
-# LeandrOS delta on Alpine's cosmic-idle APKBUILD (stdin -> stdout): only the pkgdesc; the patch does the rest.
+# LeandrOS delta on Alpine's cosmic-idle APKBUILD (stdin -> stdout): arch (we build aarch64 and x86_64 only; Alpine's "all !..."
+# made ci/build.sh skip the package) and the pkgdesc; the patch does the rest.
 set -eu
-sed -e 's/^pkgdesc="\(.*\)"$/pkgdesc="\1 (LeandrOS patch: screen-off inhibit does not wake)"/' |
-tee /tmp/delta.$$ >/dev/null
-grep -q '^pkgdesc=.*LeandrOS' /tmp/delta.$$ || { echo "delta.sh: no pkgdesc match" >&2; rm -f /tmp/delta.$$; exit 1; }
-cat /tmp/delta.$$; rm -f /tmp/delta.$$
+. "$DELTA_LIB"
+cat > $tmp
+set_arch
+add_desc "LeandrOS patch: screen-off inhibit does not wake"
+cat $tmp
