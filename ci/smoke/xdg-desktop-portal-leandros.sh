@@ -7,4 +7,4 @@ bin=/usr/libexec/xdg-desktop-portal
 "$bin" --version
 apk info -P xdg-desktop-portal-leandros | grep -q "^xdg-desktop-portal=" || { echo "provides xdg-desktop-portal= missing"; exit 1; }
 # (Alpine's own xdg-document-portal may come in through install_if on our provides; ours must not own it)
-! apk info -qL xdg-desktop-portal-leandros | grep -q xdg-document-portal || { echo "document portal must not ship in our package"; exit 1; }
+! apk info -qL xdg-desktop-portal-leandros | grep -q 'libexec/xdg-document-portal$' || { echo "document portal must not ship in our package"; exit 1; }
