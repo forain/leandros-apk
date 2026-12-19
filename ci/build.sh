@@ -31,7 +31,9 @@ apk update -q
 echo "alpine: $(cat /etc/alpine-release) arch=$ARCH abuild=$(apk info -v abuild) apk-tools=$(apk --version)"
 cd "/w/leandros/$PKG"
 export JOBS="$(nproc)"
-abuild -F -r
+# a group meta package depends on packages that only exist in the full repo (other CI jobs): no dependency installation
+DEPS=""; grep -q '^_alpine_group=' APKBUILD && DEPS="-d"
+abuild -F $DEPS -r
 # optional per-package smoke test (installs the just-built apks from /tmp/repo): ci/smoke/<pkg>.sh
 if [ -f "/w/ci/smoke/$PKG.sh" ]; then echo "smoke: $PKG"; sh "/w/ci/smoke/$PKG.sh" /tmp/repo/leandros; fi
 OUT="/w/out/$ARCH"; mkdir -p "$OUT" /w/out/distfiles
