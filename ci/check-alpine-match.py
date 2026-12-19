@@ -90,6 +90,39 @@ def exemptions():
     return out
 
 
+def group_problems(text, env, idx, arches):
+    """Group meta (`_alpine_group=`): every pinned depend must be Alpine edge's current pkgver-rN (a -leandros pin: the
+    base name's pkgver, and our recipe's own pkgrel)."""
+    out = []
+    m = re.search(r'(?ms)^depends="(.*?)"', text)
+    for tok in (m.group(1).split() if m else []):
+        if "=" not in tok:
+            out.append("%s: unpinned dependency in a group meta" % tok)
+            continue
+        name, ver = tok.split("=", 1)
+        base = name[:-len("-leandros")] if name.endswith("-leandros") else name
+        vers = {a: idx[a].get(base) for a in arches}
+        if None in vers.values():
+            out.append("%s: not in Alpine edge (%s)" % (base, vers))
+            continue
+        if len(set(vers.values())) > 1:
+            out.append("%s: Alpine arches disagree: %s" % (base, vers))
+        av = next(iter(vers.values()))
+        if base == name:
+            if av != ver:
+                out.append("%s: meta pins %s, Alpine edge has %s" % (name, ver, av))
+            continue
+        rf = os.path.join(ROOT, "leandros", name, "APKBUILD")
+        renv = variables(open(rf).read()) if os.path.exists(rf) else {}
+        (ap, ar), (op, orl) = split_ver(av), split_ver(ver)
+        if ap != op or renv.get("pkgver") != ap or renv.get("_alpine_pkgrel") != ar:
+            out.append("%s: meta pins %s, recipe %s-r%s (_alpine_pkgrel %s), Alpine edge has %s" % (
+                name, ver, renv.get("pkgver"), renv.get("pkgrel"), renv.get("_alpine_pkgrel"), av))
+        elif orl != renv.get("pkgrel"):
+            out.append("%s: meta pins %s but the recipe is at pkgrel %s (run group.py gen)" % (name, ver, renv.get("pkgrel")))
+    return out
+
+
 def main():
     args = sys.argv[1:]
     index_dir = None
@@ -123,8 +156,18 @@ def main():
                     problems.append("%s: ours %s, Alpine edge %s (%s)" % (name, ver, av, a))
                 elif want_rel is not None and ar != orl:
                     problems.append("%s: ours %s, Alpine edge %s (%s), _alpine_pkgrel=%s" % (name, ver, av, a, want_rel))
+        if env.get("_alpine_group"):
+            problems += group_problems(text, env, idx, arches)
+            checked += 1
         problems = sorted(set(problems))
-        if not prov:
+        if not prov and env.get("_alpine_group") and not problems:
+            print("%-32s OK (group meta: all pins match Alpine edge)" % pkg)
+        elif not prov and env.get("_alpine_group"):
+            bad += 1
+            print("%-32s MISMATCH" % pkg)
+            for p in problems:
+                print("    %s" % p)
+        elif not prov:
             print("%-32s no provides= (no Alpine counterpart declared)" % pkg)
         elif not checked:
             print("%-32s provides %s: none in Alpine edge" % (pkg, " ".join(sorted(prov))))

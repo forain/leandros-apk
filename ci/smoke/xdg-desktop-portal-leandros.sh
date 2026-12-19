@@ -5,3 +5,5 @@ apk add -q --repository "$1" xdg-desktop-portal-leandros
 bin=/usr/libexec/xdg-desktop-portal
 [ -x "$bin" ] || bin=$(apk info -qL xdg-desktop-portal-leandros | grep 'libexec/xdg-desktop-portal$' | sed 's#^#/#' | head -1)
 "$bin" --version
+apk info -P xdg-desktop-portal-leandros | grep -q "^xdg-desktop-portal=" || { echo "provides xdg-desktop-portal= missing"; exit 1; }
+[ ! -e /usr/libexec/xdg-document-portal ] || { echo "document portal must not ship"; exit 1; }

@@ -95,9 +95,9 @@ def rebase_onto_base(pkg):
     return git("rev-parse", "HEAD").stdout.strip()
 
 
-def dispatch_ci(pkg, sha):
+def dispatch_ci(pkg, sha, pkgs=None):
     t0 = time.time() - 5
-    C.gh("workflow", "run", "build.yml", "--ref", "autoupdate/" + pkg, "-f", "pkgs=" + pkg)
+    C.gh("workflow", "run", "build.yml", "--ref", "autoupdate/" + pkg, "-f", "pkgs=" + (pkgs or pkg))
     for _ in range(30):
         time.sleep(10)
         r = C.gh("run", "list", "--workflow", "build.yml", "--branch", "autoupdate/" + pkg, "--event", "workflow_dispatch",
@@ -168,7 +168,7 @@ def main():
                          "main moved and the bump `%s` -> `%s` no longer rebases onto it; not landed." % (b["from"], to))
             delete_branch(pkg)
             return 0
-        run = dispatch_ci(pkg, sha)
+        run = dispatch_ci(pkg, sha, " ".join(b.get("build_pkgs") or [pkg]))
         if not run:
             summary("- %s: CI run for %s NOT FOUND" % (pkg, sha[:8]))
             return 1

@@ -1,9 +1,8 @@
-# Userland, Alpine-derived: patch and minor releases auto-merge once build + tests pass. Odd minors are dev series.
+# Follows Alpine's community/xdg-desktop-portal (kind "alpine-follow"): pkgver/pkgrel/aports commit come from Alpine, never
+# from upstream tags (version-match rule). A patch that no longer applies fails the bump (issue, nothing published).
 [upstream]
-kind = "github-releases"
-repo = "flatpak/xdg-desktop-portal"
-regex = '^(\d+\.\d+\.\d+)$'
-stable = "even-minor"
+kind = "alpine-follow"
+aport = "community/xdg-desktop-portal"
 
 [recipe]
 var = "pkgver"
@@ -12,7 +11,6 @@ alpine = "community/xdg-desktop-portal"
 [policy]
 mode = "auto"
 auto_levels = ["patch", "minor", "major"]
-require_alpine_match = false
 
 [pin]
 skip = []

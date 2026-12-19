@@ -107,6 +107,35 @@ def detect_follow(pkg, cfg):
     return {"to": nv if nv != cur else "%s-r%s" % (nv, nr), "commit": follow.head_commit(aport)}
 
 
+def detect_group(pkg, cfg):
+    """kind alpine-group (leandros/cosmic-leandros): a candidate exists when ANY member aport changed in Alpine since the group's
+    aports commit (follow recipes: the whole APKBUILD; others: pkgver-rN). The bump regenerates every follow member and the meta
+    at one aports commit, so the set lands as one change."""
+    import follow
+    import group
+    c0 = group.read_commit()
+    head = C.http("https://api.github.com/repos/alpinelinux/aports/commits/master")["sha"]
+    if head == c0:
+        return None
+    changed = []
+    for m in group.members():
+        path = "community/" + m
+        if group.has_recipe(m):
+            if follow.alpine_text(path, c0) != follow.alpine_text(path, head):
+                changed.append(m)
+        elif group.alpine_ver(m, c0) != group.alpine_ver(m, head):
+            changed.append(m)
+    if not changed:
+        return None
+    cur = C.get_var(open(C.apkbuild_path(pkg)).read(), "pkgver")
+    nv, nr = group.alpine_ver(group.LEAD, head)
+    if nv in cfg.get("pin", {}).get("skip", []):
+        return None
+    print("%s: changed in Alpine: %s" % (pkg, " ".join(changed)), file=sys.stderr)
+    return {"to": nv if nv != cur else "%s-r%s" % (nv, nr), "commit": head,
+            "build_pkgs": group.follow_members() + [group.META]}
+
+
 def detect_branch(cfg, text):
     up, rc = cfg["upstream"], cfg["recipe"]
     cur = C.get_var(text, rc["commit_var"])
@@ -143,6 +172,8 @@ def detect_mr(cfg, text):
 def detect_one(pkg):
     cfg = C.load_cfg(pkg)
     pol, pin = cfg["policy"], cfg.get("pin", {})
+    if cfg.get("group") and cfg["upstream"]["kind"] == "alpine-follow":
+        return None  # moves only with its group (detect_group)
     if pol["mode"] == "off" or pin.get("hold"):
         return None
     text = open(C.apkbuild_path(pkg)).read()
@@ -155,6 +186,8 @@ def detect_one(pkg):
         res = detect_alpine(cfg, cur)
     elif kind == "alpine-follow":
         res = detect_follow(pkg, cfg)
+    elif kind == "alpine-group":
+        res = detect_group(pkg, cfg)
     elif kind == "git-branch":
         res = detect_branch(cfg, text)
         cur = C.get_var(text, "pkgver")
@@ -164,7 +197,7 @@ def detect_one(pkg):
         raise SystemExit("%s: unknown upstream kind %s" % (pkg, kind))
     if not res:
         return None
-    lvl = "patch" if kind in ("git-branch", "gitlab-mr", "alpine-follow") else vercmp.level(cur, res["to"])
+    lvl = "patch" if kind in ("git-branch", "gitlab-mr", "alpine-follow", "alpine-group") else vercmp.level(cur, res["to"])
     cand = {"pkg": pkg, "kind": kind, "from": cur, "level": lvl, "mode": pol["mode"],
             "auto_levels": pol.get("auto_levels", []), "require_alpine_match": pol.get("require_alpine_match", False)}
     cand.update(res)

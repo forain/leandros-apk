@@ -114,6 +114,8 @@ jobs:
             p=$(basename "$d")
             if [ -f "$d/alpine.ref" ]; then python3 -I ci/autoupdate/follow.py check "$p"; fi
           done
+      # the COSMIC set: meta APKBUILD matches the generated one and every follow member sits at the group's aports commit
+      - run: python3 -I ci/autoupdate/group.py check
 
   ci-ok:
     if: always()

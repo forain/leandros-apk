@@ -8,6 +8,9 @@ aport = "community/cosmic-comp"
 var = "pkgver"
 alpine = "community/cosmic-comp"
 
+[group]
+name = "cosmic"
+
 [policy]
 mode = "auto"
 auto_levels = ["patch", "minor", "major"]

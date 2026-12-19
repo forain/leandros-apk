@@ -1,0 +1,30 @@
+# Alpine package names (aport = community/<name>) that make up the COSMIC set. cosmic-leandros depends on each at the exact
+# version Alpine has at the group's aports commit (group.ref); a member with a leandros/<name>-leandros recipe is pinned by that
+# recipe's name instead (it provides <name> at Alpine's exact version). Edit this list, then: python3 ci/autoupdate/group.py gen
+cosmic-app-library
+cosmic-applets
+cosmic-bg
+cosmic-comp
+cosmic-edit
+cosmic-files
+cosmic-greeter
+cosmic-icons
+cosmic-idle
+cosmic-initial-setup
+cosmic-launcher
+cosmic-monitor
+cosmic-notifications
+cosmic-osd
+cosmic-panel
+cosmic-player
+cosmic-randr
+cosmic-screenshot
+cosmic-session
+cosmic-settings
+cosmic-settings-daemon
+cosmic-store
+cosmic-term
+cosmic-wallpapers
+cosmic-workspaces
+pop-launcher
+xdg-desktop-portal-cosmic

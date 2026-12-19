@@ -1,0 +1,19 @@
+# Follows Alpine's community/cosmic-notifications (kind "alpine-follow"), bumped together with the whole COSMIC set by the group
+# recipe leandros/cosmic-leandros (never piecemeal). A delta that no longer matches Alpine's text fails the bump.
+[upstream]
+kind = "alpine-follow"
+aport = "community/cosmic-notifications"
+
+[recipe]
+var = "pkgver"
+alpine = "community/cosmic-notifications"
+
+[group]
+name = "cosmic"
+
+[policy]
+mode = "auto"
+auto_levels = ["patch", "minor", "major"]
+
+[pin]
+skip = []

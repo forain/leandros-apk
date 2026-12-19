@@ -71,6 +71,8 @@ def check_patches(pkg, res):
     d = C.pkg_dir(pkg)
     text = open(C.apkbuild_path(pkg)).read()
     patches = [t for t in source_tokens(text) if "::" not in t and "://" not in t and t.endswith((".patch", ".diff"))]
+    if not patches:
+        return
     abuild(pkg, "unpack")
     bd = builddir(pkg)
     dropped = []
@@ -175,6 +177,25 @@ def bump_follow(pkg, cand, cfg, res):
         res["reasons"].append("regenerated without the patches that are upstream now")
 
 
+def bump_group(pkg, cand, cfg, res):
+    """kind alpine-group: every follow member of the set is bumped to the same aports commit (checksum cross-check + patch
+    dry-run each), then the meta package is regenerated. Any member failing fails the whole group: one change, all or nothing."""
+    import group
+    commit = cand["commit"]
+    for m in group.follow_members():
+        mcfg = C.load_cfg(m)
+        try:
+            bump_follow(m, {"commit": commit}, mcfg, res)
+        except BumpError as e:
+            raise BumpError("%s: %s" % (m, e))
+    text = group.generate_meta(commit)
+    open(C.apkbuild_path(pkg), "w").write(text)
+    group.write_commit(commit)
+    res["reasons"].append("cosmic set regenerated at aports %s: %s-r%s" % (commit[:12], C.get_var(text, "pkgver"), C.get_var(text, "pkgrel")))
+    res["build_pkgs"] = cand["build_pkgs"]
+    res["crosscheck"] = True
+
+
 def bump_version(pkg, cand, cfg, res):
     ap = C.apkbuild_path(pkg)
     text = open(ap).read()
@@ -233,6 +254,8 @@ def main():
             res["status"] = "issue"
         elif cand["kind"] == "alpine-follow":
             bump_follow(pkg, cand, cfg, res)
+        elif cand["kind"] == "alpine-group":
+            bump_group(pkg, cand, cfg, res)
         elif cand["kind"] == "gitlab-mr":
             bump_mr(pkg, cand, cfg, res)
             check_patches(pkg, res)

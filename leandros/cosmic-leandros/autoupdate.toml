@@ -1,0 +1,17 @@
+# Group recipe (kind "alpine-group"): when Alpine bumps ANY member aport listed in `members`, every cosmic alpine-follow recipe
+# and this meta package are regenerated together at one aports commit and land as ONE change (one branch autoupdate/cosmic-leandros,
+# CI builds all of them on both arches, nothing is published unless all pass). Members' own autoupdate.toml carry [group] so they
+# are never bumped alone.
+[upstream]
+kind = "alpine-group"
+members = "members"
+
+[recipe]
+var = "pkgver"
+
+[policy]
+mode = "auto"
+auto_levels = ["patch", "minor", "major"]
+
+[pin]
+skip = []

@@ -63,8 +63,9 @@ def transform(pkg, text, commit, aport, pkgrel):
     ours = pkg
     if ours != name + "-leandros":
         raise SystemExit("%s: directory name must be %s-leandros" % (pkg, name))
-    for bad in ("provides", "replaces", "provider_priority", "subpackages"):
-        if C.get_var(text, bad) is not None:
+    delta_src = open(os.path.join(C.pkg_dir(pkg), "delta.sh")).read() if os.path.exists(os.path.join(C.pkg_dir(pkg), "delta.sh")) else ""
+    for bad in ("provides", "replaces", "provider_priority", "subpackages", "install"):
+        if C.get_var(text, bad) is not None and not (bad in ("subpackages", "install") and bad in delta_src):
             raise SystemExit("%s: Alpine APKBUILD sets %s=; extend follow.py before following this aport" % (pkg, bad))
     apkrel = C.get_var(text, "pkgrel")
     # body references to $pkgname mean the Alpine name
@@ -73,6 +74,8 @@ def transform(pkg, text, commit, aport, pkgrel):
     text = re.sub(r"(?m)^pkgrel=.*$",
                   'pkgrel=%s\n_alpine_pkgrel=%s\nprovides="%s=$pkgver-r$_alpine_pkgrel"\nreplaces="%s"\nprovider_priority=100'
                   % (pkgrel, apkrel, name, name), text, count=1)
+    if C.get_var(text, "builddir") is None:  # abuild's default builddir uses $pkgname, which is renamed
+        text = re.sub(r"(?m)^(source=\")", 'builddir="$srcdir/$_pkgname-$pkgver"\n\\1', text, count=1)
     # patches
     d = C.pkg_dir(pkg)
     patches = sorted(f for f in os.listdir(d) if f.endswith(".patch"))
@@ -90,7 +93,8 @@ def transform(pkg, text, commit, aport, pkgrel):
     text = hdr + text
     delta = os.path.join(d, "delta.sh")
     if os.path.exists(delta):
-        r = subprocess.run(["sh", delta], input=text, capture_output=True, text=True)
+        r = subprocess.run(["sh", delta], input=text, capture_output=True, text=True,
+                           env={**os.environ, "DELTA_LIB": os.path.join(os.path.dirname(os.path.abspath(__file__)), "delta-lib.sh")})
         if r.returncode:
             raise SystemExit("%s: delta.sh failed:\n%s" % (pkg, r.stderr))
         text = r.stdout
