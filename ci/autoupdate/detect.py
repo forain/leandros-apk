@@ -91,6 +91,22 @@ def detect_alpine(cfg, cur):
     return None
 
 
+def detect_follow(pkg, cfg):
+    """kind alpine-follow: the recipe is generated from an Alpine aport (follow.py). A candidate exists when Alpine's
+    APKBUILD at master differs from the one at the pinned aports commit (pkgver, pkgrel, sources, anything)."""
+    import follow
+    aport = cfg["upstream"]["aport"]
+    ref = follow.read_ref(pkg)
+    new = follow.alpine_text(aport, "master")
+    if new == follow.alpine_text(aport, ref["commit"]):
+        return None
+    nv, nr = C.get_var(new, "pkgver"), C.get_var(new, "pkgrel")
+    cur = C.get_var(open(C.apkbuild_path(pkg)).read(), "pkgver")
+    if nv in cfg.get("pin", {}).get("skip", []):
+        return None
+    return {"to": nv if nv != cur else "%s-r%s" % (nv, nr), "commit": follow.head_commit(aport)}
+
+
 def detect_branch(cfg, text):
     up, rc = cfg["upstream"], cfg["recipe"]
     cur = C.get_var(text, rc["commit_var"])
@@ -137,6 +153,8 @@ def detect_one(pkg):
         res = detect_tags(cfg, cur)
     elif kind == "alpine":
         res = detect_alpine(cfg, cur)
+    elif kind == "alpine-follow":
+        res = detect_follow(pkg, cfg)
     elif kind == "git-branch":
         res = detect_branch(cfg, text)
         cur = C.get_var(text, "pkgver")
@@ -146,7 +164,7 @@ def detect_one(pkg):
         raise SystemExit("%s: unknown upstream kind %s" % (pkg, kind))
     if not res:
         return None
-    lvl = "patch" if kind in ("git-branch", "gitlab-mr") else vercmp.level(cur, res["to"])
+    lvl = "patch" if kind in ("git-branch", "gitlab-mr", "alpine-follow") else vercmp.level(cur, res["to"])
     cand = {"pkg": pkg, "kind": kind, "from": cur, "level": lvl, "mode": pol["mode"],
             "auto_levels": pol.get("auto_levels", []), "require_alpine_match": pol.get("require_alpine_match", False)}
     cand.update(res)

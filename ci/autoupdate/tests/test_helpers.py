@@ -32,5 +32,22 @@ class T(unittest.TestCase):
         self.assertEqual(detect.pick([("v1.3.0", False), ("v1.4.1", False)], dict(up, stable="even-minor"), "1.2.0", {}), "1.4.1")
 
 
+
+class FollowT(unittest.TestCase):
+    def test_transform(self):
+        import follow
+        alp = 'pkgname=foo\npkgver=1.2\npkgrel=3\nsource="$pkgname-$pkgver.tar.gz::https://x/y"\nbuilddir="$srcdir/$pkgname-$pkgver"\nsha512sums="\n%s  foo-1.2.tar.gz\n"\n' % ("a" * 128)
+        os.makedirs(os.path.join(C.ROOT, "leandros", "foo-leandros"), exist_ok=True)
+        try:
+            out = follow.transform("foo-leandros", alp.replace("\\\n", "\n"), "c" * 40, "community/foo", "0")
+        finally:
+            os.rmdir(os.path.join(C.ROOT, "leandros", "foo-leandros"))
+        self.assertIn("pkgname=foo-leandros", out)
+        self.assertIn("_pkgname=foo\n", out)
+        self.assertIn('provides="foo=$pkgver-r$_alpine_pkgrel"', out)
+        self.assertIn("_alpine_pkgrel=3\n", out)
+        self.assertIn("$_pkgname-$pkgver.tar.gz", out)
+        self.assertEqual(C.get_var(out, "pkgver"), "1.2")
+
 if __name__ == "__main__":
     unittest.main()

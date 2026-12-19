@@ -144,6 +144,37 @@ def bump_mr(pkg, cand, cfg, res):
     abuild(pkg, "checksum")
 
 
+def bump_follow(pkg, cand, cfg, res):
+    """kind alpine-follow: regenerate the recipe from Alpine's APKBUILD at the new aports commit (follow.py), prove the
+    tarball checksum with a real fetch, then dry-run our patches. Patches already upstream are removed and the recipe
+    regenerated; a patch that no longer applies fails the bump (issue, nothing published)."""
+    import follow
+    ap = C.apkbuild_path(pkg)
+    aport = cfg["upstream"]["aport"]
+    commit = cand["commit"]
+    text = follow.generate(pkg, commit, aport)
+    open(ap, "w").write(text)
+    follow.write_ref(pkg, aport, commit)
+    res["reasons"].append("followed Alpine %s at aports %s: %s-r%s" % (aport, commit[:12], C.get_var(text, "pkgver"),
+                                                                       C.get_var(text, "_alpine_pkgrel")))
+    before = parse_sums(text)
+    abuild(pkg, "checksum")
+    after = parse_sums(open(ap).read())
+    if before != after:
+        raise BumpError("sha512sums differ after a real fetch (tarball differs from Alpine's checksum, or a patch changed): "
+                        "refusing to bump")
+    open(ap, "w").write(text)
+    res["crosscheck"] = True
+    n = len(res["dropped_patches"])
+    check_patches(pkg, res)
+    if len(res["dropped_patches"]) > n:
+        # check_patches removed the files; regenerate (patch list = the *.patch files in the recipe dir)
+        open(ap, "w").write(text)
+        text = follow.generate(pkg, commit, aport)
+        open(ap, "w").write(text)
+        res["reasons"].append("regenerated without the patches that are upstream now")
+
+
 def bump_version(pkg, cand, cfg, res):
     ap = C.apkbuild_path(pkg)
     text = open(ap).read()
@@ -200,6 +231,8 @@ def main():
     try:
         if cand["mode"] == "issue":
             res["status"] = "issue"
+        elif cand["kind"] == "alpine-follow":
+            bump_follow(pkg, cand, cfg, res)
         elif cand["kind"] == "gitlab-mr":
             bump_mr(pkg, cand, cfg, res)
             check_patches(pkg, res)

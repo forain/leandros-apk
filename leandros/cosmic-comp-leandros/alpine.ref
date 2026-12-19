@@ -1,0 +1,3 @@
+# Alpine aport this recipe follows (ci/autoupdate/follow.py); the APKBUILD is generated from it.
+aport=community/cosmic-comp
+commit=8c717c55865474d55ab42b3f8f4cd1270291a3f7

@@ -1,0 +1,16 @@
+# Follows Alpine's community/cosmic-comp (kind "alpine-follow"): pkgver, pkgrel and aports commit come from Alpine, never
+# from upstream tags. A patch that no longer applies fails the bump (issue, nothing published).
+[upstream]
+kind = "alpine-follow"
+aport = "community/cosmic-comp"
+
+[recipe]
+var = "pkgver"
+alpine = "community/cosmic-comp"
+
+[policy]
+mode = "auto"
+auto_levels = ["patch", "minor", "major"]
+
+[pin]
+skip = []

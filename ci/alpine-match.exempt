@@ -1,0 +1,5 @@
+# Recipes allowed to differ from Alpine edge's version, one per line: <recipe dir> <reason>. Printed as EXEMPT on every run.
+libfprint-validity by design: libfprint master 6f9479c3 plus the unmerged MR !626; pkgver 1.94.100 outranks Alpine's 1.94.x so the provider wins (retire when Alpine ships the driver)
+rpi-ffmpeg by design: FFmpeg 8.1 line (libavcodec.so.62 soname) for the aarch64 8.x consumers; Alpine edge is on 9.1 (rpi-ffmpeg9 follows it)
+mesa-leandros TEMPORARY (found 2026-12-19): Alpine edge has 26.3.2, ours is 26.3.1; the mesa autoupdate bump is pending. Remove this line once bumped
+xdg-desktop-portal-leandros TEMPORARY (found 2026-12-19): ours 1.22.2 is AHEAD of Alpine edge 1.22.1; needs a decision (hold until Alpine catches up, or downgrade the recipe). Remove this line after

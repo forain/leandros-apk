@@ -102,12 +102,26 @@ jobs:
           path: out/
           if-no-files-found: error
 
+  alpine-match:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # version-match rule: every -leandros recipe with an Alpine counterpart carries Alpine edge's version
+      - run: python3 -I ci/check-alpine-match.py
+      # generated recipes (kind alpine-follow) equal Alpine's APKBUILD at the pinned aports commit + our delta
+      - run: |
+          for d in leandros/*/; do
+            p=$(basename "$d")
+            if [ -f "$d/alpine.ref" ]; then python3 -I ci/autoupdate/follow.py check "$p"; fi
+          done
+
   ci-ok:
     if: always()
-    needs: build
+    needs: [build, alpine-match]
     runs-on: ubuntu-latest
     steps:
       - run: test "${{ needs.build.result }}" = success -o "${{ needs.build.result }}" = skipped
+      - run: test "${{ needs.alpine-match.result }}" = success
 
   assemble:
     if: (((github.event_name == 'push' || inputs.publish == true) && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.dry)) && needs.build.result == 'success'
