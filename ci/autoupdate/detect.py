@@ -91,6 +91,41 @@ def detect_alpine(cfg, cur):
     return None
 
 
+def alpine_base_commit(aport, pkgver, rel):
+    """Newest aports commit at which the aport was at pkgver with a revision <= rel (the state our recipe was last
+    in step with), or None when it is older than the history window."""
+    for sha in C.alpine_history(aport):
+        t = C.alpine_text(aport, sha)
+        v, r = C.get_var(t, "pkgver"), C.get_var(t, "pkgrel")
+        if v == pkgver and r is not None and int(r) <= rel:
+            return sha
+    return None
+
+
+def detect_revision(pkg, cfg, text):
+    """Same pkgver as Alpine edge but Alpine's pkgrel is higher than the revision our recipe provides (`provides=name=VER-rN`,
+    where N is `_alpver`'s rev or our own pkgrel): Alpine rebuilt or patched it. Applies to every kind that tracks an aport
+    (kind alpine, or recipe.alpine for the tag kinds); alpine-follow/group compare the whole APKBUILD already."""
+    aport = C.alpine_aport(cfg)
+    if not aport:
+        return None
+    name = aport.rsplit("/", 1)[-1]
+    atext = C.alpine_apkbuild(aport)
+    av, ar = C.get_var(atext, "pkgver"), C.get_var(atext, "pkgrel")
+    ours = C.provides(text, C.variables(text)).get(name)
+    if not (av and ar is not None and ours and vercmp.valid(av)):
+        return None
+    ov, orl = C.split_ver(ours)
+    if not vercmp.valid(ov) or vercmp.vercmp(ov, av) != 0 or int(ar) <= int(orl or 0):
+        return None
+    skip = cfg.get("pin", {}).get("skip", [])
+    if av in skip or "%s-r%s" % (av, ar) in skip:
+        return None
+    base = alpine_base_commit(aport, av, int(orl or 0))
+    return {"to": "%s-r%s" % (av, ar), "from": ours, "revision": True, "alpine_rev": ar,
+            "alpine_commit": C.alpine_history(aport, 1)[0], "alpine_from_commit": base}
+
+
 def detect_follow(pkg, cfg):
     """kind alpine-follow: the recipe is generated from an Alpine aport (follow.py). A candidate exists when Alpine's
     APKBUILD at master differs from the one at the pinned aports commit (pkgver, pkgrel, sources, anything)."""
@@ -195,9 +230,11 @@ def detect_one(pkg):
         res = detect_mr(cfg, text)
     else:
         raise SystemExit("%s: unknown upstream kind %s" % (pkg, kind))
+    if not res and kind in ("alpine", "github-releases", "github-tags", "gitlab-tags"):
+        res = detect_revision(pkg, cfg, text)
     if not res:
         return None
-    lvl = "patch" if kind in ("git-branch", "gitlab-mr", "alpine-follow", "alpine-group") else vercmp.level(cur, res["to"])
+    lvl = "patch" if res.get("revision") or kind in ("git-branch", "gitlab-mr", "alpine-follow", "alpine-group") else vercmp.level(cur, res["to"])
     cand = {"pkg": pkg, "kind": kind, "from": cur, "level": lvl, "mode": pol["mode"],
             "auto_levels": pol.get("auto_levels", []), "require_alpine_match": pol.get("require_alpine_match", False)}
     cand.update(res)

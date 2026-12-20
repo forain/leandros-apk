@@ -108,6 +108,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # version-match rule: every -leandros recipe with an Alpine counterpart carries Alpine edge's version
       - run: python3 -I ci/check-alpine-match.py
+      # autoupdate unit tests (version and Alpine revision detection, take-over of Alpine's changes)
+      - run: python3 -I ci/autoupdate/tests/test_vercmp.py && python3 -I ci/autoupdate/tests/test_helpers.py && python3 -I ci/autoupdate/tests/test_revision.py
       # generated recipes (kind alpine-follow) equal Alpine's APKBUILD at the pinned aports commit + our delta
       - run: |
           for d in leandros/*/; do

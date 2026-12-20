@@ -59,6 +59,17 @@ opens an issue. A bump that cannot be applied opens or refreshes an issue and is
 workflow uses `GITHUB_TOKEN`; set the variable `AUTOUPDATE_APP_ID` (+ secret `AUTOUPDATE_APP_KEY`) to switch to App mode.
 Variable `AUTOUPDATE_ENABLED=false` stops it.
 
+Alpine revisions: a recipe whose `provides=` carries an Alpine revision (`name=VER-rN`, from `_alpver` or from our own
+`$pkgrel`) and that tracks an aport (`kind = "alpine"`, or `[recipe] alpine` for the tag kinds) is also bumped when Alpine
+rebuilds the same pkgver with a higher pkgrel (a soname rebuild, a patch, a dependency change). `detect.py` proposes
+`<pkg>: upgrade to VER-rN`; `bump.py` sets the revision variable (`[recipe] alpine_rev_var`, else our pkgrel is raised to at
+least Alpine's rN, otherwise by 1), and copies what Alpine changed between the two aports commits as far as the recipe copies
+it: makedepends, configure options, local patch files with their source= entries. Any other change in the aport fails the
+bump, which opens or refreshes an issue with the diff (nothing is skipped silently). `pin.skip` holds a version or a
+`VER-rN`. A newer pkgver is the normal version path whatever its revision. `ci/check-alpine-match.py` prints
+`REVISION BEHIND` (a warning, never a failure) for a recipe whose provides revision is below Alpine edge's; the next daily run
+proposes the bump. `alpine-follow` recipes compare Alpine's whole APKBUILD and already follow every revision.
+
 All packages currently use policy `auto` (decision 2026-12-18), including Mesa (every level), e2fsprogs, libfprint-validity
 and rpi-ffmpeg9. The safety gates are automatic: a bump merges only when build + package tests pass in the same run, a
 patch that no longer applies (or a failed build) opens/refreshes an issue instead, and an Alpine sha512 mismatch aborts
