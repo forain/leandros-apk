@@ -40,6 +40,8 @@ for a in $(ls /w/in | grep -v '^distfiles$'); do
   # an arch with no new packages (SKIPPED marker) just keeps its live files; the glob guard below tolerates no match
   # -dbg packages stay off Pages (size cap); the distfiles job uploads them to a Release
   for f in /w/in/"$a"/*.apk; do [ -f "$f" ] || continue; case "$(basename "$f")" in *-dbg-*) continue ;; esac; [ -e "$D/$(basename "$f")" ] || cp "$f" "$D/"; done
+  # withdrawn builds (ci/withdrawn.txt) are never served, whether live or freshly built
+  if [ -f /w/ci/withdrawn.txt ]; then grep -v '^[[:space:]]*#' /w/ci/withdrawn.txt | while read -r f; do [ -z "$f" ] || { [ ! -e "$D/$f" ] || echo "withdrawn $f"; rm -f "$D/$f"; }; done; fi
   cd "$D"
   # prune: newest $KEEP versions per package, minus pinned (main locks) and recent (< $KEEP_DAYS days) ones
   apk index -q -o /tmp/unsigned.tar.gz ./*.apk

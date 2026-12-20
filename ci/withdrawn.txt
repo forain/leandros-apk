@@ -1,0 +1,5 @@
+# Published apk files that must not be served (withdrawn builds). ci/publish.sh deletes them from the merged tree and the index.
+# One file name per line, e.g. foo-1.2.3-r0.apk. Never rewrite history to remove a build: list it here.
+xdg-desktop-portal-leandros-1.22.2-r0.apk
+xdg-desktop-portal-leandros-doc-1.22.2-r0.apk
+xdg-desktop-portal-leandros-lang-1.22.2-r0.apk
