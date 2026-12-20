@@ -84,3 +84,55 @@ def alpine_apkbuild(aport, ref="master"):
 
 def pr_title(pkg, to):
     return "%s: upgrade to %s" % (pkg, to)
+
+
+# ---- Alpine revision helpers (shared by detect.py, bump.py and ci/check-alpine-match.py) ----
+
+def variables(text):
+    """Top-level NAME=value assignments of an APKBUILD (strings only, no shell evaluation)."""
+    out = {}
+    for m in re.finditer(r"(?m)^(\w+)=(?:\"([^\"\n]*)\"|'([^'\n]*)'|([^\s#\"']*))\s*(?:#.*)?$", text):
+        out[m.group(1)] = next(g for g in m.groups()[1:] if g is not None)
+    return out
+
+
+def expand(s, env):
+    for _ in range(6):
+        n = re.sub(r"\$\{(\w+)\}|\$(\w+)", lambda m: env.get(m.group(1) or m.group(2), m.group(0)), s)
+        if n == s:
+            break
+        s = n
+    return s
+
+
+def provides(text, env):
+    """name -> version of every resolvable `provides="name=version"` token (top level and subpackages)."""
+    out = {}
+    for m in re.finditer(r"(?m)^[ \t]*provides=\"([^\"\n]*)\"", text):
+        for tok in expand(m.group(1), env).split():
+            if "$" in tok or "=" not in tok:
+                continue
+            n, v = tok.split("=", 1)
+            out[n] = v
+    return out
+
+
+def split_ver(v):
+    """'1.2-r3' -> ('1.2', '3'); no revision -> (v, None)."""
+    m = re.match(r"^(.*)-r(\d+)$", v)
+    return (m.group(1), m.group(2)) if m else (v, None)
+
+
+def alpine_text(aport, ref="master"):
+    return alpine_apkbuild(aport, ref)
+
+
+def alpine_aport(cfg):
+    """The Alpine aport a recipe tracks: upstream.aport (alpine kinds) or recipe.alpine (version cross-check)."""
+    return cfg.get("upstream", {}).get("aport") or cfg.get("recipe", {}).get("alpine")
+
+
+def alpine_history(aport, n=40):
+    """aports commits touching the aport, newest first."""
+    d = http("https://api.github.com/repos/alpinelinux/aports/commits?path=%s&per_page=%d" % (aport, n))
+    return [c["sha"] for c in d]

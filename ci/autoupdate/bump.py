@@ -196,6 +196,159 @@ def bump_group(pkg, cand, cfg, res):
     res["crosscheck"] = True
 
 
+# ---- Alpine revision bump: same pkgver, new Alpine pkgrel ----
+
+RAWFILE = "https://raw.githubusercontent.com/alpinelinux/aports/%s/%s/%s"
+OPT_RE = re.compile(r"(?<![\w-])(--[\w-]+(?:=[^\s\\]+)?)")
+
+
+def list_var(text, name):
+    m = re.search(r'(?ms)^%s="(.*?)"' % re.escape(name), text)
+    return m.group(1).split() if m else []
+
+
+def set_list_var(text, name, toks):
+    """Rewrite a multi-line (one token per line, tab-indented) or one-line list var."""
+    m = re.search(r'(?ms)^%s="(.*?)"' % re.escape(name), text)
+    if m.group(1).startswith("\n"):
+        body = "\n\t" + "\n\t".join(toks) + "\n\t"
+    else:
+        body = " ".join(toks)
+    return text[:m.start(1)] + body + text[m.end(1):]
+
+
+def build_block(text):
+    m = re.search(r"(?ms)^build\(\) \{(.*?)^\}", text)
+    return m.group(1) if m else ""
+
+
+def local_sources(text):
+    return [t for t in source_tokens(text) if "::" not in t and "://" not in t]
+
+
+def normalized(text):
+    """APKBUILD with everything the take-over handles (pkgrel, makedepends, source, sums, configure options) and comments
+    removed: whatever still differs between two Alpine revisions is a change we cannot copy automatically."""
+    text = re.sub(r"(?m)^pkgrel=.*\n", "", text)
+    for v in ("makedepends", "source", "sha512sums"):
+        text = re.sub(r'(?ms)^%s=".*?"\n?' % v, "", text)
+    text = OPT_RE.sub("", text)
+    lines = []
+    for ln in text.splitlines():
+        ln = re.sub(r"\s+", " ", ln.split("#")[0] if ln.lstrip().startswith("#") else ln).strip(" \\")
+        if ln:
+            lines.append(ln)
+    return lines
+
+
+def takeover(pkg, aport, old_commit, new_commit, res):
+    """Copy what changed in Alpine's aport between two revisions as far as our recipe copies it: makedepends, configure
+    options, local patch files and their source= entries. Returns False when nothing but the rebuild changed. Anything
+    else that changed raises BumpError (the issue lists the diff)."""
+    import difflib
+    old = C.alpine_text(aport, old_commit)
+    new = C.alpine_text(aport, new_commit)
+    d = C.pkg_dir(pkg)
+    ap = C.apkbuild_path(pkg)
+    text = open(ap).read()
+    left = list(difflib.unified_diff(normalized(old), normalized(new), "alpine-old", "alpine-new", lineterm="", n=0))
+    if left:
+        raise BumpError("Alpine changed more than the recipe copies automatically (%s..%s); take this over by hand:\n%s"
+                        % (old_commit[:12], new_commit[:12], "\n".join(left)[:3000]))
+    changed = False
+    # makedepends
+    om, nm = set(list_var(old, "makedepends")), set(list_var(new, "makedepends"))
+    ours = list_var(text, "makedepends")
+    if (nm - om) or (om - nm):
+        toks = [t for t in ours if t not in (om - nm)] + [t for t in sorted(nm - om) if t not in ours]
+        if ours == sorted(ours):
+            toks = sorted(toks)
+        if toks != ours:
+            text = set_list_var(text, "makedepends", toks)
+            changed = True
+            res["reasons"].append("makedepends: +%s -%s (from Alpine)" % (sorted(nm - om) or "none", sorted(om - nm) or "none"))
+    # configure options
+    oo, no = set(OPT_RE.findall(build_block(old))), set(OPT_RE.findall(build_block(new)))
+    for opt in sorted(oo - no):
+        key = opt.split("=")[0]
+        if key in {o.split("=")[0] for o in no}:
+            continue  # value changed, handled as an addition below
+        text, n = re.subn(r"(?m)^[ \t]*%s(?:[ \t]*\\)?[ \t]*\n" % re.escape(opt), "", text, count=1)
+        if n:
+            changed = True
+            res["reasons"].append("configure: dropped %s (Alpine dropped it)" % opt)
+    for opt in sorted(no - oo):
+        key = opt.split("=")[0]
+        pat = re.compile(r"(?m)^([ \t]*)%s(?:=[^\s\\]+)?([ \t]*\\?)$" % re.escape(key))
+        if pat.search(text):
+            if opt in build_block(text):
+                continue
+            text = pat.sub(lambda m: "%s%s%s" % (m.group(1), opt, m.group(2)), text, count=1)
+        else:
+            cand = [m for m in re.finditer(r"(?m)^([ \t]+)(--[\w-]+(?:=\S+)?) \\$", text) if m.group(2).split("=")[0] > key]
+            if not cand:
+                raise BumpError("cannot place new configure option %s from Alpine in our configure line" % opt)
+            m = cand[0]
+            text = text[:m.start()] + "%s%s \\\n" % (m.group(1), opt) + text[m.start():]
+        changed = True
+        res["reasons"].append("configure: %s (from Alpine)" % opt)
+    # local patch files
+    osrc, nsrc = set(local_sources(old)), set(local_sources(new))
+    osum, nsum = parse_sums(old), parse_sums(new)
+    ours_src = set(local_sources(text))
+    for name in sorted(osrc - nsrc):
+        if name in ours_src and name.endswith((".patch", ".diff")):
+            text = drop_source_entry(text, name)
+            os.remove(os.path.join(d, name))
+            changed = True
+            res["dropped_patches"].append(name)
+            res["reasons"].append("patch %s dropped (Alpine dropped it)" % name)
+    for name in sorted(n for n in nsrc if n in nsum and (n not in osrc or osum.get(n) != nsum[n])):
+        fp = os.path.join(d, name)
+        if name in osrc and os.path.exists(fp):
+            if open(fp, "rb").read() != C.http(RAWFILE % (old_commit, aport, name), accept_json=False).encode():
+                raise BumpError("%s was changed by Alpine, but our copy differs from Alpine's previous one; merge by hand" % name)
+        elif os.path.exists(fp):
+            raise BumpError("Alpine adds %s, which our recipe already has with other content" % name)
+        open(fp, "w").write(C.http(RAWFILE % (new_commit, aport, name), accept_json=False))
+        if name not in set(local_sources(text)):
+            toks = source_tokens(text)
+            idx = max([i for i, t in enumerate(toks) if t in nsrc] or [0])
+            toks.insert(idx + 1, name)
+            m = re.search(r'(?ms)^source="(.*?)"', text)
+            text = text[:m.start(1)] + toks[0] + "\n\t" + "\n\t".join(toks[1:]) + "\n\t" + text[m.end(1):]
+        changed = True
+        res["reasons"].append("patch %s %s (from Alpine)" % (name, "updated" if name in osrc else "added"))
+    open(ap, "w").write(text)
+    return changed
+
+
+def bump_revision(pkg, cand, cfg, res):
+    """Same pkgver, higher Alpine pkgrel: rebuild with Alpine's revision. Takes over what Alpine changed between the two
+    revisions (takeover), sets the revision our `provides` carries and raises our pkgrel."""
+    ap = C.apkbuild_path(pkg)
+    aport = C.alpine_aport(cfg)
+    rv = cfg["recipe"].get("alpine_rev_var")
+    if not cand.get("alpine_from_commit"):
+        raise BumpError("cannot find %s's previous revision in the aports history; compare by hand" % aport)
+    changed = takeover(pkg, aport, cand["alpine_from_commit"], cand["alpine_commit"], res)
+    text = open(ap).read()
+    old_rel = int(C.get_var(text, "pkgrel") or "0")
+    new_rel = old_rel + 1
+    if rv:
+        text = C.set_var(text, rv, cand["to"])
+    else:
+        # provides=name=$pkgver-r$pkgrel: our pkgrel is the revision we provide, so it must reach Alpine's
+        new_rel = max(new_rel, int(cand["alpine_rev"]))
+    text = C.set_var(text, "pkgrel", str(new_rel))
+    open(ap, "w").write(text)
+    if changed:
+        abuild(pkg, "checksum")
+    res["reasons"].append("Alpine %s: %s -> %s%s; pkgrel %d -> %d" % (aport, cand["from"], cand["to"],
+                          "" if changed else " (rebuild only, the aport did not change otherwise)", old_rel, new_rel))
+    res["crosscheck"] = True
+
+
 def bump_version(pkg, cand, cfg, res):
     ap = C.apkbuild_path(pkg)
     text = open(ap).read()
@@ -219,6 +372,11 @@ def bump_version(pkg, cand, cfg, res):
         else:
             res["crosscheck"] = False
             res["reasons"].append("alpine: not yet (edge %s has %s)" % (rc["alpine"], aver))
+    if rc.get("alpine_rev_var") and C.alpine_aport(cfg):
+        at = C.alpine_apkbuild(C.alpine_aport(cfg))
+        av, ar = C.get_var(at, "pkgver"), C.get_var(at, "pkgrel")
+        if av and vercmp.valid(av) and vercmp.vercmp(av, to) == 0:
+            text = C.set_var(text, rc["alpine_rev_var"], "%s-r%s" % (av, ar))
     for s in rc.get("text_subs", []):
         fp = os.path.normpath(os.path.join(C.pkg_dir(pkg), s["file"])) if s["file"] != "APKBUILD" else None
         body = text if fp is None else (open(fp).read() if os.path.exists(fp) else None)
@@ -256,6 +414,9 @@ def main():
             bump_follow(pkg, cand, cfg, res)
         elif cand["kind"] == "alpine-group":
             bump_group(pkg, cand, cfg, res)
+        elif cand.get("revision"):
+            bump_revision(pkg, cand, cfg, res)
+            check_patches(pkg, res)
         elif cand["kind"] == "gitlab-mr":
             bump_mr(pkg, cand, cfg, res)
             check_patches(pkg, res)

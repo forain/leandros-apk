@@ -6,6 +6,7 @@ aport = "community/ffmpeg"
 
 [recipe]
 var = "_ffver"
+alpine_rev_var = "_alpver"   # the Alpine pkgver-rN our provides carry (revision bumps, see ci/autoupdate/bump.py)
 
 [policy]
 mode = "auto"
