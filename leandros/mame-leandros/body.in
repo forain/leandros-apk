@@ -38,7 +38,6 @@ build() {
 
 package() {
 	install -D -m755 mame "$pkgdir"/usr/bin/mame
-	install -D -m644 docs/man/mame.6 "$pkgdir"/usr/share/man/man6/mame.6
 	install -d -m755 "$pkgdir"/usr/share/mame/roms
 	for i in artwork \
 		bgfx \

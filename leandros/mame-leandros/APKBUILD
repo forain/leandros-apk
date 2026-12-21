@@ -4,7 +4,7 @@ _pkgname=mame
 pkgname=mame-leandros
 pkgver=0.285
 _pkgver=${pkgver/.}
-pkgrel=1
+pkgrel=2
 _alpine_pkgrel=2
 provides="mame=$pkgver-r$_alpine_pkgrel"
 replaces="mame"
@@ -60,7 +60,6 @@ build() {
 
 package() {
 	install -D -m755 mame "$pkgdir"/usr/bin/mame
-	install -D -m644 docs/man/mame.6 "$pkgdir"/usr/share/man/man6/mame.6
 	install -d -m755 "$pkgdir"/usr/share/mame/roms
 	for i in artwork \
 		bgfx \
