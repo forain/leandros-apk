@@ -7,6 +7,6 @@ apk add -q alpine-sdk python3 git patch curl
 mkdir -p /root/.abuild /tmp/src
 printf 'PACKAGER="forain <forain@users.noreply.github.com>"\nSRCDEST=/tmp/src\n' > /root/.abuild/abuild.conf
 # unit tests incl. the apk vercmp cross-check (apk exists here)
-python3 -I /w/ci/autoupdate/tests/test_vercmp.py && python3 -I /w/ci/autoupdate/tests/test_helpers.py
+python3 -I /w/ci/autoupdate/tests/test_vercmp.py && python3 -I /w/ci/autoupdate/tests/test_helpers.py && python3 -I /w/ci/autoupdate/tests/test_revision.py
 cd /w
 python3 -I /w/ci/autoupdate/bump.py /w/.au/cand.json /w/.au/bump.json

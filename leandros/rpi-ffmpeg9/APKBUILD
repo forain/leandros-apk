@@ -6,8 +6,8 @@
 pkgname=rpi-ffmpeg9
 _ffver=9.1
 pkgver=9.1_git20261201
-_alpver=9.1-r0
-pkgrel=3
+_alpver=9.1-r1
+pkgrel=5
 pkgdesc="FFmpeg 9.1 with Raspberry Pi V4L2 DRM_PRIME, V4L2-request HEVC and SAND support (jc-kynesim/rpi-ffmpeg)"
 url="https://github.com/jc-kynesim/rpi-ffmpeg"
 arch="aarch64"
@@ -75,6 +75,7 @@ source="https://ffmpeg.org/releases/ffmpeg-$_ffver.tar.xz
 	leandros-offsets-realloc.patch
 	leandros-sand-y8-stride.patch
 	leandros-v4l2-pts-reorder.patch
+	leandros-vulkan-portability-subset-name.patch
 	"
 builddir="$srcdir/ffmpeg-$_ffver"
 
@@ -197,5 +198,6 @@ sha512sums="
 6c0596bc58558d6feb2a4a63bc5ff8f94b68c64e13a344546965ee33851187f3d53453d334dbfcef5dded976c0e822a06359d99ee75a0deae9e1f354a62f7d6a  leandros-offsets-realloc.patch
 8e6ab82a206564b432f5a23d0f063769938615ed125a7e5140c59b90fe0fb673b1e0662357c4ffec74f8059ac9c7ae26a95e613f54bf08fdb894579b39d622b4  leandros-sand-y8-stride.patch
 bd3a69990e592af8818b9d7d03683541dcb2f25b2b0bd87a13a10e77c49972fba1bbbb296e803485e02dd5156a9dacb3b2c14552685cae9e95593c2a235e8444  leandros-v4l2-pts-reorder.patch
+4a8a50d38c31e98cb31219da542c03151513b3670ee5db8df30593789c76ca3f2eca6b0baff0b2c035060b801aed54059ae1435b85191b4198deab3e1be8c1e1  leandros-vulkan-portability-subset-name.patch
 "
 # retain test
