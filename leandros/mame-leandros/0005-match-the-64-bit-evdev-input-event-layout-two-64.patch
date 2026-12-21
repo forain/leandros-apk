@@ -1,0 +1,24 @@
+From: forain <forain@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 06:12:26 -0300
+Subject: [PATCH] osd/leandros: match the 64-bit evdev input_event layout (two
+ 64-bit time fields)
+
+---
+ src/osd/leandros/leandros_input.cpp | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/osd/leandros/leandros_input.cpp b/src/osd/leandros/leandros_input.cpp
+index 9e9e54720ba..d097c7c7ca2 100644
+--- a/src/osd/leandros/leandros_input.cpp
++++ b/src/osd/leandros/leandros_input.cpp
+@@ -19,8 +19,8 @@
+ // Inline evdev definitions (avoids dependency on linux/input.h which is not in the sysroot)
+ #include <sys/ioctl.h>
+ struct input_event {
+-	uint64_t time_sec;
+-	uint32_t time_usec;
++	int64_t  time_sec;
++	int64_t  time_usec;
+ 	uint16_t type;
+ 	uint16_t code;
+ 	int32_t  value;

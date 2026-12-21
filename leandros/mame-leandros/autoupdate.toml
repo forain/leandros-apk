@@ -1,0 +1,16 @@
+# Follows Alpine's testing/mame (kind "alpine-follow"): pkgver, pkgrel and aports commit come from Alpine, never
+# from upstream tags. A patch that no longer applies fails the bump (issue, nothing published).
+[upstream]
+kind = "alpine-follow"
+aport = "testing/mame"
+
+[recipe]
+var = "pkgver"
+alpine = "testing/mame"
+
+[policy]
+mode = "auto"
+auto_levels = ["patch", "minor", "major"]
+
+[pin]
+skip = []

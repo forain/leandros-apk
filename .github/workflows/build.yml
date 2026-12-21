@@ -76,7 +76,9 @@ jobs:
   build:
     needs: plan
     if: needs.plan.outputs.any == 'true'
-    timeout-minutes: 120
+    # mame-leandros compiles the whole MAME driver set (hours on a 4-core runner): the 6 h job cap applies, abuild is
+    # stopped by BUILD_TIMEOUT before it so the ccache is still saved and a re-run resumes from it
+    timeout-minutes: ${{ matrix.pkg == 'mame-leandros' && 355 || 120 }}
     name: build (${{ matrix.pkg }}, ${{ matrix.arch }})
     runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     # pushes to main sign with the real key (Environment publish, main only); PR builds use a throwaway key
@@ -86,8 +88,22 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: free runner disk (mame-leandros build tree)
+        if: matrix.pkg == 'mame-leandros'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL || true
+          df -h / | tail -1
+      - name: restore ccache
+        if: matrix.pkg == 'mame-leandros'
+        id: cc
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.pkg }}-${{ matrix.arch }}-${{ github.run_id }}
+          restore-keys: ccache-${{ matrix.pkg }}-${{ matrix.arch }}-
       - name: build in alpine:edge
         env:
+          BUILD_TIMEOUT: ${{ matrix.pkg == 'mame-leandros' && '325m' || '' }}
           ABUILD_PRIVKEY: ${{ (github.event_name == 'push' || inputs.publish == true) && github.ref == 'refs/heads/main' && secrets.ABUILD_PRIVKEY || '' }}
           ABUILD_KEYNAME: ${{ (github.event_name == 'push' || inputs.publish == true) && github.ref == 'refs/heads/main' && vars.ABUILD_KEYNAME || '' }}
         run: |
@@ -95,7 +111,13 @@ jobs:
           docker pull "$img" >/dev/null
           echo "image: $img"
           mkdir -p out
-          docker run --rm -v "$PWD:/w" -e ABUILD_PRIVKEY -e ABUILD_KEYNAME "$img" sh /w/ci/build.sh "${{ matrix.pkg }}"
+          docker run --rm -v "$PWD:/w" -e ABUILD_PRIVKEY -e ABUILD_KEYNAME -e BUILD_TIMEOUT "$img" sh /w/ci/build.sh "${{ matrix.pkg }}"
+      - name: save ccache
+        if: always() && matrix.pkg == 'mame-leandros'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.pkg }}-${{ matrix.arch }}-${{ github.run_id }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: repo-${{ matrix.pkg }}-${{ matrix.arch }}

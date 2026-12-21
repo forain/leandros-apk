@@ -1,0 +1,60 @@
+arch="aarch64 x86_64"
+license="GPL-2.0-or-later"
+makedepends="
+	linux-headers
+	python3
+	"
+# The LeandrOS OSD talks to the kernel (KMS/evdev) and to the Wayland and PipeWire sockets itself and links
+# statically, so there are no runtime library dependencies.
+options="!check !tracedeps"
+source="
+	https://github.com/mamedev/mame/archive/mame$_pkgver.tar.gz
+@PATCHES@
+	"
+builddir="$srcdir/$_pkgname-$_pkgname$_pkgver"
+
+build() {
+	# musl is not one of bx's known C runtimes without patch 0001; the OSD has no X11 (EGL ozone), ALSA is a stub header.
+	# Linked static and non-PIE (ET_EXEC): that is what the LeandrOS loader has run since the OSD was written.
+	# NOASM=1 on both arches (the proven configuration); REGENIE=1 regenerates the GENie projects;
+	# MAME_SOURCES (optional) limits the driver set for quick test builds.
+	export LDFLAGS="$LDFLAGS -no-pie"
+	make \
+		OSD=leandros \
+		TARGETOS=linux \
+		NOWERROR=1 \
+		DEBUG=0 \
+		SYMBOLS=0 \
+		USE_QTDEBUG=0 \
+		REGENIE=1 \
+		NOASM=1 \
+		FORCE_DRC_C_BACKEND= \
+		TOOLS=0 \
+		SUBTARGET=mame \
+		PYTHON_EXECUTABLE=python3 \
+		ARCHOPTS="-DBX_CRT_MUSL -DUSE_OZONE -DHAVE_SYSCALL_GETRANDOM -UPAGE_SIZE -idirafter $builddir/3rdparty/leandros-alsa -Wno-date-time" \
+		${MAME_SOURCES:+SOURCES=$MAME_SOURCES}
+}
+
+package() {
+	install -D -m755 mame "$pkgdir"/usr/bin/mame
+	install -D -m644 docs/man/mame.6 "$pkgdir"/usr/share/man/man6/mame.6
+	install -d -m755 "$pkgdir"/usr/share/mame/roms
+	for i in artwork \
+		bgfx \
+		hash \
+		hlsl \
+		ini \
+		keymaps \
+		language \
+		plugins \
+		samples
+	do
+		cp -r "$i" "$pkgdir"/usr/share/mame
+	done
+	rm -rf "$pkgdir"/usr/share/mame/bgfx/shaders/dx11
+	rm -rf "$pkgdir"/usr/share/mame/bgfx/shaders/dx9
+	rm -rf "$pkgdir"/usr/share/mame/bgfx/shaders/metal
+}
+
+@SUMS@

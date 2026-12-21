@@ -1,0 +1,89 @@
+From: forain <forain@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 04:31:49 -0300
+Subject: [PATCH] leandros OSD: take the display with SET_MODE on KMS, check
+ FLIP_PAGE
+
+Mirror DOOM: SET_MODE after GET_MODE, and exit with a clear message
+when another client is DRM master (EACCES). A refused FLIP_PAGE (VT in
+the background) no longer swaps buffers; the next full-frame flip after
+the switch back restores the screen.
+---
+ src/osd/leandros/leandros_render.cpp | 17 ++++++++++++++++-
+ src/osd/leandros/leandros_window.cpp | 15 +++++++++++++++
+ 2 files changed, 31 insertions(+), 1 deletion(-)
+
+diff --git a/src/osd/leandros/leandros_render.cpp b/src/osd/leandros/leandros_render.cpp
+index ed3067d693f..29f67230947 100644
+--- a/src/osd/leandros/leandros_render.cpp
++++ b/src/osd/leandros/leandros_render.cpp
+@@ -23,6 +23,7 @@
+ #include <fcntl.h>
+ #include <unistd.h>
+ #include <sys/ioctl.h>
++#include <cerrno>
+ #include <sys/mman.h>
+ #include <cstdint>
+ #include <cstring>
+@@ -116,6 +117,7 @@ private:
+ 	uint32_t *m_staging_buf;
+ 	uint32_t  m_staging_w, m_staging_h;
+ 	bool      m_double_buf;
++	bool      m_flip_failed = false;
+ 
+ 	int drm_fd() const
+ 	{
+@@ -258,7 +260,20 @@ void renderer_leandros::flip_page()
+ 		m_staging_w,            // source width  (MAME resolution)
+ 		m_staging_h,            // source height (MAME resolution)
+ 	};
+-	ioctl(fd, DRM_IOCTL_FLIP_PAGE, reinterpret_cast<unsigned long>(flip));
++	if (ioctl(fd, DRM_IOCTL_FLIP_PAGE, reinterpret_cast<unsigned long>(flip)) != 0)
++	{
++		// EACCES: our VT is in the background (the grant is suspended,
++		// not lost). Keep the buffers as they are; every frame is drawn
++		// in full and re-flipped, so the screen comes back with the first
++		// flip after the switch back.
++		if (!m_flip_failed)
++			osd_printf_verbose("renderer_leandros: FLIP_PAGE refused (errno %d), display not ours\n", errno);
++		m_flip_failed = true;
++		return;
++	}
++	if (m_flip_failed)
++		osd_printf_verbose("renderer_leandros: display regained\n");
++	m_flip_failed = false;
+ 
+ 	if (m_double_buf)
+ 		std::swap(m_front, m_back);
+diff --git a/src/osd/leandros/leandros_window.cpp b/src/osd/leandros/leandros_window.cpp
+index bcd331bd519..2eed7a821c4 100644
+--- a/src/osd/leandros/leandros_window.cpp
++++ b/src/osd/leandros/leandros_window.cpp
+@@ -17,6 +17,7 @@
+ #include <fcntl.h>
+ #include <unistd.h>
+ #include <sys/ioctl.h>
++#include <cerrno>
+ #include <sys/mman.h>
+ #include <cstdio>
+ #include <cstring>
+@@ -75,6 +76,20 @@ bool leandros_window_info::window_init()
+ 		{
+ 			m_display_w = mode[0];
+ 			m_display_h = mode[1];
++			// Take the display, as DOOM does. EACCES means another client
++			// (a compositor) is DRM master on the VT on screen: presenting
++			// anyway would only make the kernel hand MAME the next text VT
++			// the user switches to. Say so and stop.
++			if (ioctl(m_drm_fd, DRM_IOCTL_SET_MODE, reinterpret_cast<unsigned long>(mode)) != 0)
++			{
++				if (errno == EACCES)
++				{
++					osd_printf_error("leandros_window: the display is owned by another program "
++						"(DRM master, EACCES). Run MAME inside the desktop or on a text VT\n");
++					return true;
++				}
++				osd_printf_warning("leandros_window: DRM SET_MODE failed (errno %d)\n", errno);
++			}
+ 		}
+ 		osd_printf_verbose("leandros_window: display %ux%u via DRM\n", m_display_w, m_display_h);
+ 	}

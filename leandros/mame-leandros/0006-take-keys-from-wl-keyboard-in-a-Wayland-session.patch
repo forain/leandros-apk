@@ -1,0 +1,233 @@
+From: forain <forain@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 06:30:24 -0300
+Subject: [PATCH] osd/leandros: take keys from wl_keyboard in a Wayland
+ session, ignore evdev value 2
+
+LeandrOS's /dev/input/event0 also carries every serial-console byte as
+EV_KEY with value 2 and the ASCII byte as the code, never followed by a
+release. The evdev reader took value != 0 as a press, so a serial shell
+command such as "__r=$?" held LShift ('*' = 42) and pressed F3 ('=' = 61):
+MAME hard-reset the machine on every serial command and never reached -str.
+
+- evdev: only press (1) and release (0) edges change key state.
+- Wayland: bind wl_seat, get the wl_keyboard and use its evdev key codes
+  while the window has focus (cleared on leave); evdev is opened only
+  without WAYLAND_DISPLAY, or when no Wayland window could be opened.
+- LEANDROS_MAME_KEYLOG=1 logs each decoded key event and its source.
+---
+ src/osd/leandros/leandros_input.cpp   | 48 ++++++++++++++++++---
+ src/osd/leandros/leandros_wayland.cpp | 62 +++++++++++++++++++++++++++
+ src/osd/leandros/leandros_wayland.h   |  5 +++
+ 3 files changed, 110 insertions(+), 5 deletions(-)
+
+diff --git a/src/osd/leandros/leandros_input.cpp b/src/osd/leandros/leandros_input.cpp
+index d097c7c7ca2..1e1de73dbc8 100644
+--- a/src/osd/leandros/leandros_input.cpp
++++ b/src/osd/leandros/leandros_input.cpp
+@@ -16,6 +16,8 @@
+ #include "interface/inputdev.h"
+ #include "interface/inputman.h"
+ 
++#include "leandros_wayland.h"
++
+ // Inline evdev definitions (avoids dependency on linux/input.h which is not in the sysroot)
+ #include <sys/ioctl.h>
+ struct input_event {
+@@ -139,6 +141,7 @@ static constexpr uint16_t KEY_RIGHTMETA  = 126;
+ #include <cstdint>
+ #include <cstring>
+ #include <cstdio>
++#include <cstdlib>
+ #include <array>
+ 
+ 
+@@ -299,9 +302,16 @@ public:
+ 	virtual int init(osd_interface &/*osd*/, const osd_options &/*options*/) override
+ 	{
+ 		memset(s_key_states, 0, sizeof(s_key_states));
+-		m_ev_fd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK, 0);
+-		if (m_ev_fd < 0)
+-			osd_printf_warning("leandros_input: /dev/input/event0 unavailable — no keyboard\n");
++		const char *kl = getenv("LEANDROS_MAME_KEYLOG");
++		m_keylog = kl && *kl == '1';
++		// Inside a Wayland session the compositor's wl_keyboard is the
++		// source (it only reports keys while our window has focus); raw
++		// evdev would also see keys meant for other windows. evdev is for a
++		// bare VT, or a session whose compositor gave us no window.
++		m_ev_tried = false;
++		const char *wd = getenv("WAYLAND_DISPLAY");
++		if (!(wd && *wd))
++			open_evdev();
+ 		return 0;
+ 	}
+ 
+@@ -335,6 +345,16 @@ public:
+ 
+ 	virtual void poll_if_necessary(bool /*relative_reset*/) override
+ 	{
++		if (lwl_has_keyboard())
++		{
++			lwl_poll_input();
++			for (const auto &e : s_keymap)
++				if (e.linux_code < KEY_STATE_COUNT)
++					s_key_states[e.linux_code] = lwl_key(e.linux_code) ? 0x80 : 0;
++			return;
++		}
++		if (m_ev_fd < 0 && !m_ev_tried && !lwl_active())
++			open_evdev();
+ 		if (m_ev_fd < 0)
+ 			return;
+ 
+@@ -350,13 +370,31 @@ public:
+ 			if (ev.code >= KEY_STATE_COUNT)
+ 				continue;
+ 
+-			// value: 1=press, 0=release, 2=autorepeat
+-			s_key_states[ev.code] = (ev.value != 0) ? 0x80 : 0;
++			if (m_keylog)
++				osd_printf_info("[mame] key src=evdev code=%u value=%d\n", ev.code, ev.value);
++			// value: 1=press, 0=release, 2=autorepeat. Only edges count: a
++			// repeat changes nothing for a held key, and LeandrOS's event0 also
++			// carries every serial-console byte as EV_KEY value 2 with the
++			// ASCII byte as the code (no release ever follows) -- taken as a
++			// press, "__r=$?" from a serial shell held LShift ('*' = 42) and
++			// pressed F3 ('=' = 61): a hard reset per serial command.
++			if (ev.value == 0 || ev.value == 1)
++				s_key_states[ev.code] = ev.value ? 0x80 : 0;
+ 		}
+ 	}
+ 
+ private:
++	void open_evdev()
++	{
++		m_ev_tried = true;
++		m_ev_fd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK, 0);
++		if (m_ev_fd < 0)
++			osd_printf_warning("leandros_input: /dev/input/event0 unavailable — no keyboard\n");
++	}
++
+ 	int               m_ev_fd;
++	bool              m_ev_tried = false;
++	bool              m_keylog = false;
+ 	osd::input_manager *m_manager;
+ };
+ 
+diff --git a/src/osd/leandros/leandros_wayland.cpp b/src/osd/leandros/leandros_wayland.cpp
+index 9dbec1b7235..8678663dfb9 100644
+--- a/src/osd/leandros/leandros_wayland.cpp
++++ b/src/osd/leandros/leandros_wayland.cpp
+@@ -81,6 +81,11 @@ struct wl_state
+ 	int out_fd = -1;
+ 	uint8_t in[8192]; size_t in_len = 0;
+ 	uint32_t compositor_name = 0, compositor_ver = 0, shm_name = 0, wm_name = 0, vp_name = 0;
++	// keyboard: wl_seat -> wl_keyboard. Key codes are evdev codes; the keymap
++	// fd is not needed (MAME maps physical keys) and is closed on receipt.
++	uint32_t seat_name = 0, seat_ver = 0, seat = 0, keyboard = 0;
++	bool focused = false;
++	uint8_t keys[256] = {};
+ 	uint32_t registry = 0, sync_cb = 0, compositor = 0, shm = 0, wm = 0, viewporter = 0, viewport = 0;
+ 	uint32_t surface = 0, xdg_surface = 0, toplevel = 0, pool = 0, buffer[2] = { 0, 0 }, frame_cb = 0;
+ 	bool sync_done = false, configured = false, busy[2] = { false, false };
+@@ -94,6 +99,12 @@ struct wl_state
+ 
+ uint32_t new_id() { return wl.next_id++; }
+ 
++bool keylog()
++{
++	const char *e = getenv("LEANDROS_MAME_KEYLOG");
++	return e && *e == '1';
++}
++
+ int flush()
+ {
+ 	size_t off = 0;
+@@ -179,9 +190,49 @@ void event(uint32_t obj, uint32_t op, const uint8_t *a, uint32_t len)
+ 		else if (!strcmp(iface, "wl_shm")) wl.shm_name = v0;
+ 		else if (!strcmp(iface, "xdg_wm_base")) wl.wm_name = v0;
+ 		else if (!strcmp(iface, "wp_viewporter")) wl.vp_name = v0;
++		else if (!strcmp(iface, "wl_seat") && !wl.seat_name) { wl.seat_name = v0; wl.seat_ver = ver; }
+ 		return;
+ 	}
+ 	if (obj == wl.sync_cb && op == 0) { wl.sync_done = true; return; }
++	if (wl.seat && obj == wl.seat && op == 0) // capabilities
++	{
++		if ((v0 & 2) && !wl.keyboard)
++		{
++			wl.keyboard = new_id();
++			begin(wl.seat, 1); put_u32(wl.keyboard); end(); // get_keyboard
++		}
++		return;
++	}
++	if (wl.keyboard && obj == wl.keyboard)
++	{
++		if (op == 1) // enter(serial, surface, keys[])
++		{
++			memset(wl.keys, 0, sizeof wl.keys);
++			wl.focused = (v1 == wl.surface);
++			uint32_t n = 0;
++			if (len >= 12) memcpy(&n, a + 8, 4);
++			for (uint32_t i = 0; wl.focused && i + 4 <= n && 12 + i + 4 <= len; i += 4)
++			{
++				uint32_t k; memcpy(&k, a + 12 + i, 4);
++				if (k < sizeof wl.keys) wl.keys[k] = 1;
++			}
++			if (keylog()) osd_printf_info("[mame] key src=wayland enter focused=%d held=%u\n", wl.focused, n / 4);
++		}
++		else if (op == 2) // leave: nothing is held for us any more
++		{
++			memset(wl.keys, 0, sizeof wl.keys);
++			wl.focused = false;
++			if (keylog()) osd_printf_info("[mame] key src=wayland leave\n");
++		}
++		else if (op == 3 && len >= 16) // key(serial, time, key, state)
++		{
++			uint32_t k, st;
++			memcpy(&k, a + 8, 4); memcpy(&st, a + 12, 4);
++			if (keylog()) osd_printf_info("[mame] key src=wayland code=%u value=%u\n", k, st);
++			if (wl.focused && k < sizeof wl.keys) wl.keys[k] = (st != 0);
++		}
++		return;
++	}
+ 	if (obj == wl.frame_cb && op == 0)
+ 	{
+ 		wl.frame_cb = 0;
+@@ -368,6 +419,11 @@ int lwl_open(const char *title)
+ 	bind(wl.wm_name, "xdg_wm_base", 1, wl.wm);
+ 	wl.surface = new_id();
+ 	begin(wl.compositor, 0); put_u32(wl.surface); end();
++	if (wl.seat_name)
++	{
++		wl.seat = new_id();
++		bind(wl.seat_name, "wl_seat", wl.seat_ver < 5 ? wl.seat_ver : 5, wl.seat);
++	}
+ 	const char *e = getenv("LEANDROS_MAME_WL_CPUSCALE");
+ 	if (wl.vp_name && !(e && *e == '1'))
+ 	{
+@@ -396,6 +452,12 @@ int lwl_open(const char *title)
+ }
+ 
+ bool lwl_active() { return wl.active; }
++bool lwl_has_keyboard() { return wl.active && wl.keyboard; }
++bool lwl_key(unsigned code)
++{
++	return code < sizeof wl.keys && wl.focused && wl.keys[code];
++}
++void lwl_poll_input() { if (wl.active) dispatch(0); }
+ bool lwl_closed() { return wl.closed; }
+ int lwl_width() { return wl.bw ? wl.bw : 640; }
+ int lwl_height() { return wl.bh ? wl.bh : 480; }
+diff --git a/src/osd/leandros/leandros_wayland.h b/src/osd/leandros/leandros_wayland.h
+index 6b915a64475..a183fc97c21 100644
+--- a/src/osd/leandros/leandros_wayland.h
++++ b/src/osd/leandros/leandros_wayland.h
+@@ -35,5 +35,10 @@ void lwl_close();
+ // Native buffer size, valid once lwl_update ran.
+ int  lwl_width();
+ int  lwl_height();
++// Keyboard from the compositor (wl_keyboard, evdev key codes): true once the
++// seat has given us a keyboard; lwl_key is false unless our window has focus.
++bool lwl_has_keyboard();
++bool lwl_key(unsigned code);
++void lwl_poll_input();
+ 
+ #endif // MAME_OSD_LEANDROS_LEANDROSWAYLAND_H

@@ -27,13 +27,26 @@ REPODEST=/tmp/repo
 SRCDEST=/tmp/src
 C
 mkdir -p /tmp/src /tmp/repo
+# mame-leandros: a ccache kept between CI runs (actions/cache) so a build cut off by BUILD_TIMEOUT resumes where it stopped
+if [ "$PKG" = mame-leandros ]; then
+  apk add -q ccache
+  mkdir -p /w/.ccache
+  export CCACHE_DIR=/w/.ccache CCACHE_MAXSIZE=5G CCACHE_COMPRESS=1 CCACHE_BASEDIR=/w
+  echo "USE_CCACHE=1" >> /root/.abuild/abuild.conf
+fi
 apk update -q
 echo "alpine: $(cat /etc/alpine-release) arch=$ARCH abuild=$(apk info -v abuild) apk-tools=$(apk --version)"
 cd "/w/leandros/$PKG"
 export JOBS="$(nproc)"
 # a group meta package depends on packages that only exist in the full repo (other CI jobs): no dependency installation
 DEPS=""; grep -q '^_alpine_group=' APKBUILD && DEPS="-d"
-abuild -F $DEPS -r
+if [ -n "${BUILD_TIMEOUT:-}" ]; then
+  # the package is too big for one 6 h job on a cold ccache: stop abuild in time for the ccache save, the re-run finishes it
+  timeout "$BUILD_TIMEOUT" abuild -F $DEPS -r || { rc=$?; [ "$rc" = 124 ] && echo "abuild stopped by BUILD_TIMEOUT=$BUILD_TIMEOUT: re-run the job, the ccache resumes it"; ccache -s || true; exit "$rc"; }
+else
+  abuild -F $DEPS -r
+fi
+[ "$PKG" != mame-leandros ] || ccache -s || true
 # optional per-package smoke test (installs the just-built apks from /tmp/repo): ci/smoke/<pkg>.sh
 if [ -f "/w/ci/smoke/$PKG.sh" ]; then echo "smoke: $PKG"; sh "/w/ci/smoke/$PKG.sh" /tmp/repo/leandros; fi
 OUT="/w/out/$ARCH"; mkdir -p "$OUT" /w/out/distfiles

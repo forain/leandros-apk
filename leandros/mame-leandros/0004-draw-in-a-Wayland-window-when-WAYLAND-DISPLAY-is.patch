@@ -1,0 +1,637 @@
+From: forain <forain@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 05:51:49 -0300
+Subject: [PATCH] osd/leandros: draw in a Wayland window when WAYLAND_DISPLAY
+ is set
+
+Under a compositor the display belongs to the compositor, so the KMS path
+fought cosmic-comp for scanout and software-scaled every frame to the mode.
+The new path speaks wl_shm/xdg_shell directly on the socket (no libwayland),
+renders the game at its native resolution into a shm buffer and lets
+wp_viewporter scale it on the GPU to an aspect-correct integer multiple.
+A frame is neither rendered nor queued while the previous frame callback is
+pending, so presentation never blocks and MAME's throttle paces emulation.
+Logs '[mame] wl fps=' every 5 s. The KMS path for a bare VT is unchanged.
+---
+ scripts/src/osd/leandros.lua          |   2 +
+ src/osd/leandros/leandros_wayland.cpp | 463 ++++++++++++++++++++++++++
+ src/osd/leandros/leandros_wayland.h   |  39 +++
+ src/osd/leandros/leandros_window.cpp  |  28 ++
+ src/osd/leandros/leandros_window.h    |   1 +
+ 5 files changed, 533 insertions(+)
+ create mode 100644 src/osd/leandros/leandros_wayland.cpp
+ create mode 100644 src/osd/leandros/leandros_wayland.h
+
+diff --git a/scripts/src/osd/leandros.lua b/scripts/src/osd/leandros.lua
+index fdff33f9b85..45cd3e91a6b 100644
+--- a/scripts/src/osd/leandros.lua
++++ b/scripts/src/osd/leandros.lua
+@@ -117,6 +117,8 @@ project ("osd_" .. _OPTIONS["osd"])
+ 		MAME_DIR .. "src/osd/leandros/leandros_main.cpp",
+ 		MAME_DIR .. "src/osd/leandros/leandros_window.cpp",
+ 		MAME_DIR .. "src/osd/leandros/leandros_window.h",
++		MAME_DIR .. "src/osd/leandros/leandros_wayland.cpp",
++		MAME_DIR .. "src/osd/leandros/leandros_wayland.h",
+ 		MAME_DIR .. "src/osd/leandros/leandros_render.cpp",
+ 		MAME_DIR .. "src/osd/leandros/leandros_input.cpp",
+ 		MAME_DIR .. "src/osd/leandros/leandros_sound.cpp",
+diff --git a/src/osd/leandros/leandros_wayland.cpp b/src/osd/leandros/leandros_wayland.cpp
+new file mode 100644
+index 00000000000..9dbec1b7235
+--- /dev/null
++++ b/src/osd/leandros/leandros_wayland.cpp
+@@ -0,0 +1,463 @@
++// license:BSD-3-Clause
++// copyright-holders:LeandrOS contributors
++//============================================================
++//
++//  leandros_wayland.cpp - MAME as a Wayland client
++//
++//  The protocol is spoken directly on the socket (no libwayland, which needs
++//  libffi and a dynamic loader the LeandrOS userland does not have). Only
++//  wl_compositor, wl_shm, xdg_wm_base and wp_viewporter are used.
++//
++//============================================================
++
++#include "leandros_wayland.h"
++
++#include "emu.h"
++#include "render.h"
++#include "rendersw.hxx"
++
++#include <cstdlib>
++#include <cstring>
++#include <ctime>
++#include <sys/mman.h>
++#include <unistd.h>
++
++namespace {
++
++#ifdef __aarch64__
++constexpr long NR_SOCKET = 198, NR_CONNECT = 203, NR_SENDMSG = 211, NR_RECVMSG = 212,
++	NR_MEMFD_CREATE = 279, NR_FTRUNCATE = 46, NR_PPOLL = 73;
++#else
++constexpr long NR_SOCKET = 41, NR_CONNECT = 42, NR_SENDMSG = 46, NR_RECVMSG = 47,
++	NR_MEMFD_CREATE = 319, NR_FTRUNCATE = 77, NR_PPOLL = 271;
++#endif
++
++long sys(long n, long a0, long a1, long a2, long a3, long a4)
++{
++	long ret;
++#ifdef __aarch64__
++	register long x8 __asm__("x8") = n;
++	register long x0 __asm__("x0") = a0;
++	register long x1 __asm__("x1") = a1;
++	register long x2 __asm__("x2") = a2;
++	register long x3 __asm__("x3") = a3;
++	register long x4 __asm__("x4") = a4;
++	__asm__ __volatile__("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4) : "memory");
++	ret = x0;
++#else
++	register long r10 __asm__("r10") = a3;
++	register long r8 __asm__("r8") = a4;
++	__asm__ __volatile__("syscall" : "=a"(ret)
++		: "a"(n), "D"(a0), "S"(a1), "d"(a2), "r"(r10), "r"(r8)
++		: "rcx", "r11", "memory");
++#endif
++	return ret;
++}
++
++struct iovec_t { void *base; size_t len; };
++struct msghdr_t
++{
++	void *name; uint32_t namelen; uint32_t pad0;
++	iovec_t *iov; size_t iovlen;
++	void *control; size_t controllen;
++	int flags; int pad1;
++};
++struct cmsg_t { size_t len; int level; int type; };
++constexpr size_t CMSG_HDR = (sizeof(cmsg_t) + 7) & ~size_t(7);
++
++uint64_t now_ns()
++{
++	timespec ts;
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	return uint64_t(ts.tv_sec) * 1000000000ull + uint64_t(ts.tv_nsec);
++}
++
++struct wl_state
++{
++	int fd = -1;
++	bool active = false, closed = false;
++	uint32_t next_id = 2;
++	uint8_t out[4096]; size_t out_len = 0; size_t msg_start = 0;
++	int out_fd = -1;
++	uint8_t in[8192]; size_t in_len = 0;
++	uint32_t compositor_name = 0, compositor_ver = 0, shm_name = 0, wm_name = 0, vp_name = 0;
++	uint32_t registry = 0, sync_cb = 0, compositor = 0, shm = 0, wm = 0, viewporter = 0, viewport = 0;
++	uint32_t surface = 0, xdg_surface = 0, toplevel = 0, pool = 0, buffer[2] = { 0, 0 }, frame_cb = 0;
++	bool sync_done = false, configured = false, busy[2] = { false, false };
++	// buffers: bw x bh pixels each; the window is dw x dh
++	int bw = 0, bh = 0, dw = 0, dh = 0, native_w = 0, native_h = 0;
++	uint8_t *pixels = nullptr; size_t map_len = 0;
++	// stats over 5 s windows
++	uint64_t t0 = 0, commit_ns = 0, cb_ns = 0, draw_ns = 0;
++	uint32_t offered = 0, sent = 0, skip_cb = 0, skip_busy = 0, cbs = 0;
++} wl;
++
++uint32_t new_id() { return wl.next_id++; }
++
++int flush()
++{
++	size_t off = 0;
++	while (off < wl.out_len)
++	{
++		iovec_t iov = { wl.out + off, wl.out_len - off };
++		uint8_t cbuf[CMSG_HDR + 8];
++		msghdr_t m;
++		memset(&m, 0, sizeof m);
++		m.iov = &iov; m.iovlen = 1;
++		if (wl.out_fd >= 0)
++		{
++			auto *c = reinterpret_cast<cmsg_t *>(cbuf);
++			memset(cbuf, 0, sizeof cbuf);
++			c->len = CMSG_HDR + sizeof(int);
++			c->level = 1; c->type = 1; // SOL_SOCKET, SCM_RIGHTS
++			memcpy(cbuf + CMSG_HDR, &wl.out_fd, sizeof(int));
++			m.control = cbuf; m.controllen = CMSG_HDR + 8;
++		}
++		long r = sys(NR_SENDMSG, wl.fd, long(&m), 0x4000 /* MSG_NOSIGNAL */, 0, 0);
++		if (r <= 0) { wl.closed = true; wl.out_len = 0; return -1; }
++		wl.out_fd = -1;
++		off += size_t(r);
++	}
++	wl.out_len = 0;
++	return 0;
++}
++
++void begin(uint32_t obj, uint32_t op)
++{
++	if (wl.out_len + 256 > sizeof wl.out) flush();
++	wl.msg_start = wl.out_len;
++	memcpy(wl.out + wl.out_len, &obj, 4);
++	memcpy(wl.out + wl.out_len + 4, &op, 4);
++	wl.out_len += 8;
++}
++void put_u32(uint32_t v) { memcpy(wl.out + wl.out_len, &v, 4); wl.out_len += 4; }
++void str(const char *s)
++{
++	uint32_t n = uint32_t(strlen(s)) + 1;
++	put_u32(n);
++	memcpy(wl.out + wl.out_len, s, n);
++	uint32_t pad = (n + 3) & ~3u;
++	memset(wl.out + wl.out_len + n, 0, pad - n);
++	wl.out_len += pad;
++}
++void end()
++{
++	uint32_t size = uint32_t(wl.out_len - wl.msg_start), op;
++	memcpy(&op, wl.out + wl.msg_start + 4, 4);
++	op = (size << 16) | (op & 0xffff);
++	memcpy(wl.out + wl.msg_start + 4, &op, 4);
++}
++void bind(uint32_t name, const char *iface, uint32_t ver, uint32_t id)
++{
++	begin(wl.registry, 0); put_u32(name); str(iface); put_u32(ver); put_u32(id); end();
++}
++
++void event(uint32_t obj, uint32_t op, const uint8_t *a, uint32_t len)
++{
++	uint32_t v0 = 0, v1 = 0;
++	if (len >= 4) memcpy(&v0, a, 4);
++	if (len >= 8) memcpy(&v1, a + 4, 4);
++	if (obj == 1)
++	{
++		if (op == 0) // error(object, code, message)
++		{
++			uint32_t sl = 0;
++			if (len >= 12) memcpy(&sl, a + 8, 4);
++			size_t n = (len > 12 && sl > 1 && sl <= len - 12) ? sl - 1 : 0;
++			osd_printf_error("[mame] wayland protocol error: %s\n", std::string(reinterpret_cast<const char *>(a) + 12, n));
++			wl.closed = true;
++		}
++		return;
++	}
++	if (obj == wl.registry && op == 0) // global(name, iface, ver)
++	{
++		const char *iface = reinterpret_cast<const char *>(a) + 8;
++		uint32_t ver;
++		if (8 + ((v1 + 3) & ~3u) + 4 > len) return;
++		memcpy(&ver, a + 8 + ((v1 + 3) & ~3u), 4);
++		if (!strcmp(iface, "wl_compositor")) { wl.compositor_name = v0; wl.compositor_ver = ver; }
++		else if (!strcmp(iface, "wl_shm")) wl.shm_name = v0;
++		else if (!strcmp(iface, "xdg_wm_base")) wl.wm_name = v0;
++		else if (!strcmp(iface, "wp_viewporter")) wl.vp_name = v0;
++		return;
++	}
++	if (obj == wl.sync_cb && op == 0) { wl.sync_done = true; return; }
++	if (obj == wl.frame_cb && op == 0)
++	{
++		wl.frame_cb = 0;
++		if (wl.commit_ns) { wl.cb_ns += now_ns() - wl.commit_ns; wl.cbs++; wl.commit_ns = 0; }
++		return;
++	}
++	if (obj == wl.wm && op == 0) { begin(wl.wm, 3); put_u32(v0); end(); return; }                  // ping -> pong
++	if (obj == wl.xdg_surface && op == 0) { begin(wl.xdg_surface, 4); put_u32(v0); end(); wl.configured = true; return; }
++	if (obj == wl.toplevel && op == 1) { wl.closed = true; return; }                            // close
++	if (wl.buffer[0] && obj == wl.buffer[0] && op == 0) { wl.busy[0] = false; return; }         // release
++	if (wl.buffer[1] && obj == wl.buffer[1] && op == 0) { wl.busy[1] = false; return; }
++}
++
++// Read what is available (waiting up to wait_ms) and dispatch it.
++void dispatch(int wait_ms)
++{
++	if (wl.fd < 0 || wl.closed) return;
++	struct { int fd; short events, revents; } pfd = { wl.fd, 1, 0 };
++	struct { long sec, nsec; } ts = { wait_ms / 1000, long(wait_ms % 1000) * 1000000L };
++	if (sys(NR_PPOLL, long(&pfd), 1, long(&ts), 0, 8) <= 0) return;
++	if ((pfd.revents & 0x18) && !(pfd.revents & 1)) { wl.closed = true; return; }
++	iovec_t iov = { wl.in + wl.in_len, sizeof wl.in - wl.in_len };
++	uint8_t cbuf[CMSG_HDR + 8 * sizeof(int)];
++	msghdr_t m;
++	memset(&m, 0, sizeof m);
++	memset(cbuf, 0, sizeof cbuf);
++	m.iov = &iov; m.iovlen = 1;
++	m.control = cbuf; m.controllen = sizeof cbuf;
++	long r = sys(NR_RECVMSG, wl.fd, long(&m), 0, 0, 0);
++	if (r <= 0) { wl.closed = true; return; }
++	if (m.controllen >= CMSG_HDR)
++	{
++		auto *c = reinterpret_cast<cmsg_t *>(cbuf);
++		if (c->level == 1 && c->type == 1 && c->len > CMSG_HDR)
++			for (size_t i = 0; i < (c->len - CMSG_HDR) / sizeof(int); i++)
++			{
++				int f; memcpy(&f, cbuf + CMSG_HDR + i * sizeof(int), sizeof f);
++				close(f);
++			}
++	}
++	wl.in_len += size_t(r);
++	size_t off = 0;
++	while (wl.in_len - off >= 8)
++	{
++		uint32_t obj, opsz;
++		memcpy(&obj, wl.in + off, 4);
++		memcpy(&opsz, wl.in + off + 4, 4);
++		uint32_t size = opsz >> 16;
++		if (size < 8) { wl.closed = true; return; }
++		if (wl.in_len - off < size) break;
++		event(obj, opsz & 0xffff, wl.in + off + 8, size - 8);
++		off += size;
++	}
++	memmove(wl.in, wl.in + off, wl.in_len - off);
++	wl.in_len -= off;
++	if (wl.out_len) flush();
++}
++
++bool wait_for(bool &flag)
++{
++	for (int i = 0; i < 100 && !flag && !wl.closed; i++) dispatch(50);
++	return flag;
++}
++
++void roundtrip()
++{
++	wl.sync_done = false;
++	wl.sync_cb = new_id();
++	begin(1, 0); put_u32(wl.sync_cb); end();
++	flush();
++	wait_for(wl.sync_done);
++}
++
++void teardown()
++{
++	if (wl.fd >= 0) close(wl.fd);
++	wl.fd = -1;
++	wl.active = false;
++}
++
++// (Re)create the two shm buffers for a bw x bh native frame shown at dw x dh.
++bool make_buffers(int nw, int nh, int dw, int dh)
++{
++	for (int i = 0; i < 2; i++)
++		if (wl.buffer[i]) { begin(wl.buffer[i], 0); end(); wl.buffer[i] = 0; wl.busy[i] = false; } // destroy
++	if (wl.pool) { begin(wl.pool, 1); end(); wl.pool = 0; }
++	if (wl.pixels) { munmap(wl.pixels, wl.map_len); wl.pixels = nullptr; }
++
++	int bw = wl.viewport ? nw : dw, bh = wl.viewport ? nh : dh;
++	size_t bufsz = size_t(bw) * bh * 4;
++	long mfd = sys(NR_MEMFD_CREATE, long("mame-shm"), 1 /* MFD_CLOEXEC */, 0, 0, 0);
++	long tr = mfd < 0 ? mfd : sys(NR_FTRUNCATE, mfd, long(2 * bufsz), 0, 0, 0);
++	if (tr < 0)
++	{
++		osd_printf_error("[mame] %s failed: errno %d\n", mfd < 0 ? "memfd_create" : "ftruncate", int(-tr));
++		if (mfd >= 0) close(int(mfd));
++		return false;
++	}
++	void *map = mmap(nullptr, 2 * bufsz, PROT_READ | PROT_WRITE, MAP_SHARED, int(mfd), 0);
++	if (map == MAP_FAILED || !map) { close(int(mfd)); osd_printf_error("[mame] shm mmap failed\n"); return false; }
++	wl.pixels = static_cast<uint8_t *>(map);
++	wl.map_len = 2 * bufsz;
++	memset(wl.pixels, 0, wl.map_len);
++	wl.pool = new_id();
++	begin(wl.shm, 0); put_u32(wl.pool); put_u32(uint32_t(2 * bufsz)); end(); // create_pool; fd travels with it
++	wl.out_fd = int(mfd);
++	flush();
++	close(int(mfd));
++	for (int i = 0; i < 2; i++)
++	{
++		wl.buffer[i] = new_id();
++		begin(wl.pool, 0);
++		put_u32(wl.buffer[i]); put_u32(uint32_t(i * bufsz)); put_u32(bw); put_u32(bh); put_u32(bw * 4); put_u32(1 /* XRGB8888 */);
++		end();
++	}
++	if (wl.viewport) { begin(wl.viewport, 2); put_u32(dw); put_u32(dh); end(); } // set_destination
++	begin(wl.toplevel, 7); put_u32(dw); put_u32(dh); end();                       // set_max_size
++	begin(wl.toplevel, 8); put_u32(dw); put_u32(dh); end();                       // set_min_size
++	flush();
++	wl.bw = bw; wl.bh = bh; wl.dw = dw; wl.dh = dh; wl.native_w = nw; wl.native_h = nh;
++	osd_printf_info("[mame] wayland window %dx%d, buffer %dx%d (%s)\n", dw, dh, bw, bh,
++		wl.viewport ? "scaled by the compositor, wp_viewporter" : "CPU-scaled");
++	return true;
++}
++
++void stats_tick()
++{
++	uint64_t now = now_ns();
++	if (!wl.t0) { wl.t0 = now; return; }
++	uint64_t dt = now - wl.t0;
++	if (dt < 5000000000ull) return;
++	double s = double(dt) / 1e9;
++	osd_printf_info("[mame] wl fps=%.1f offered=%.1f cb=%u busy=%u cb_ms=%u draw_us=%u\n",
++		wl.sent / s, wl.offered / s, wl.skip_cb, wl.skip_busy,
++		wl.cbs ? unsigned(wl.cb_ns / wl.cbs / 1000000ull) : 0u,
++		wl.sent ? unsigned(wl.draw_ns / wl.sent / 1000ull) : 0u);
++	wl.t0 = now;
++	wl.cb_ns = wl.draw_ns = 0;
++	wl.offered = wl.sent = wl.skip_cb = wl.skip_busy = wl.cbs = 0;
++}
++
++} // anonymous namespace
++
++int lwl_open(const char *title)
++{
++	const char *disp = getenv("WAYLAND_DISPLAY");
++	if (!disp || !*disp) return 0;
++	const char *dir = getenv("XDG_RUNTIME_DIR");
++	struct { uint16_t family; char path[108]; } addr;
++	memset(&addr, 0, sizeof addr);
++	addr.family = 1; // AF_UNIX
++	size_t dl = dir ? strlen(dir) : 0, nl = strlen(disp);
++	if (disp[0] == '/')
++	{
++		if (nl >= sizeof addr.path) { osd_printf_error("[mame] WAYLAND_DISPLAY path too long\n"); return -1; }
++		memcpy(addr.path, disp, nl);
++	}
++	else
++	{
++		if (!dl || dl + 1 + nl >= sizeof addr.path) { osd_printf_error("[mame] WAYLAND_DISPLAY=%s but no usable XDG_RUNTIME_DIR\n", disp); return -1; }
++		memcpy(addr.path, dir, dl);
++		addr.path[dl] = '/';
++		memcpy(addr.path + dl + 1, disp, nl);
++	}
++	long fd = sys(NR_SOCKET, 1, 1 | 0x80000 /* SOCK_STREAM|SOCK_CLOEXEC */, 0, 0, 0);
++	if (fd < 0) { osd_printf_error("[mame] socket(AF_UNIX): errno %d\n", int(-fd)); return -1; }
++	wl.fd = int(fd);
++	long cr = sys(NR_CONNECT, fd, long(&addr), sizeof addr, 0, 0);
++	if (cr < 0) { osd_printf_error("[mame] cannot connect to %s: errno %d\n", addr.path, int(-cr)); teardown(); return -1; }
++	wl.registry = new_id();
++	begin(1, 1); put_u32(wl.registry); end(); // get_registry
++	roundtrip();
++	if (!wl.sync_done || !wl.compositor_name || !wl.shm_name || !wl.wm_name)
++	{
++		osd_printf_error("[mame] compositor at %s: no registry answer or no wl_compositor/wl_shm/xdg_wm_base\n", addr.path);
++		teardown();
++		return -1;
++	}
++	wl.compositor = new_id();
++	bind(wl.compositor_name, "wl_compositor", wl.compositor_ver < 4 ? wl.compositor_ver : 4, wl.compositor);
++	wl.shm = new_id();
++	bind(wl.shm_name, "wl_shm", 1, wl.shm);
++	wl.wm = new_id();
++	bind(wl.wm_name, "xdg_wm_base", 1, wl.wm);
++	wl.surface = new_id();
++	begin(wl.compositor, 0); put_u32(wl.surface); end();
++	const char *e = getenv("LEANDROS_MAME_WL_CPUSCALE");
++	if (wl.vp_name && !(e && *e == '1'))
++	{
++		wl.viewporter = new_id();
++		bind(wl.vp_name, "wp_viewporter", 1, wl.viewporter);
++		wl.viewport = new_id();
++		begin(wl.viewporter, 1); put_u32(wl.viewport); put_u32(wl.surface); end(); // get_viewport
++	}
++	wl.xdg_surface = new_id();
++	begin(wl.wm, 2); put_u32(wl.xdg_surface); put_u32(wl.surface); end();
++	wl.toplevel = new_id();
++	begin(wl.xdg_surface, 1); put_u32(wl.toplevel); end();
++	begin(wl.toplevel, 2); str(title); end();  // set_title
++	begin(wl.toplevel, 3); str("mame"); end(); // set_app_id
++	begin(wl.surface, 6); end();               // commit
++	flush();
++	if (!wait_for(wl.configured))
++	{
++		osd_printf_error("[mame] the compositor never configured the window\n");
++		teardown();
++		return -1;
++	}
++	wl.active = true;
++	osd_printf_info("[mame] drawing in a Wayland window\n");
++	return 1;
++}
++
++bool lwl_active() { return wl.active; }
++bool lwl_closed() { return wl.closed; }
++int lwl_width() { return wl.bw ? wl.bw : 640; }
++int lwl_height() { return wl.bh ? wl.bh : 480; }
++
++void lwl_update(render_target &target)
++{
++	dispatch(0);
++	if (!wl.active || wl.closed) return;
++
++	// Native size of the current layout, shown aspect-correct at an integer
++	// multiple of its height (<= 720 lines, or LEANDROS_MAME_WL_SCALE).
++	s32 nw = 0, nh = 0;
++	target.compute_minimum_size(nw, nh);
++	if (nw <= 0 || nh <= 0) { nw = 640; nh = 480; }
++	if (nw > 2048) nw = 2048;
++	if (nh > 2048) nh = 2048;
++	if (nw != wl.native_w || nh != wl.native_h)
++	{
++		s32 vw = 0, vh = 0;
++		target.compute_visible_area(4096, 4096, 1.0f, target.orientation(), vw, vh);
++		double aspect = (vw > 0 && vh > 0) ? double(vw) / vh : double(nw) / nh;
++		int scale = nh < 720 ? 720 / nh : 1;
++		const char *e = getenv("LEANDROS_MAME_WL_SCALE");
++		if (e && atoi(e) > 0) scale = atoi(e);
++		int dh = nh * scale, dw = int(dh * aspect + 0.5);
++		if (!make_buffers(nw, nh, dw, dh)) { wl.active = false; return; }
++	}
++
++	wl.offered++;
++	stats_tick();
++	if (wl.frame_cb) { wl.skip_cb++; return; }
++	int b = !wl.busy[0] ? 0 : !wl.busy[1] ? 1 : -1;
++	if (b < 0) { wl.skip_busy++; return; }
++
++	uint64_t d0 = now_ns();
++	// One buffer pixel covers (dw/bw) x (dh/bh) window pixels.
++	float pa = (float(wl.dw) / wl.bw) / (float(wl.dh) / wl.bh);
++	target.set_bounds(wl.bw, wl.bh, pa);
++	render_primitive_list &prims = target.get_primitives();
++	auto *dst = reinterpret_cast<uint32_t *>(wl.pixels + size_t(b) * wl.bw * wl.bh * 4);
++	memset(dst, 0, size_t(wl.bw) * wl.bh * 4);
++	prims.acquire_lock();
++	software_renderer<uint32_t, 0, 0, 0, 16, 8, 0>::draw_primitives(prims, dst, wl.bw, wl.bh, wl.bw);
++	prims.release_lock();
++	wl.draw_ns += now_ns() - d0;
++
++	begin(wl.surface, 1); put_u32(wl.buffer[b]); put_u32(0); put_u32(0); end();      // attach
++	begin(wl.surface, 2); put_u32(0); put_u32(0); put_u32(wl.dw); put_u32(wl.dh); end(); // damage
++	wl.frame_cb = new_id();
++	begin(wl.surface, 3); put_u32(wl.frame_cb); end();                       // frame
++	begin(wl.surface, 6); end();                                         // commit
++	wl.busy[b] = true;
++	flush();
++	wl.sent++;
++	wl.commit_ns = now_ns();
++}
++
++void lwl_close()
++{
++	teardown();
++	if (wl.pixels) { munmap(wl.pixels, wl.map_len); wl.pixels = nullptr; }
++	// MAME destroys and recreates its windows on a hard reset: the next
++	// lwl_open starts a fresh connection, whose object ids start at 2 again.
++	wl = wl_state();
++}
+diff --git a/src/osd/leandros/leandros_wayland.h b/src/osd/leandros/leandros_wayland.h
+new file mode 100644
+index 00000000000..6b915a64475
+--- /dev/null
++++ b/src/osd/leandros/leandros_wayland.h
+@@ -0,0 +1,39 @@
++// license:BSD-3-Clause
++// copyright-holders:LeandrOS contributors
++//============================================================
++//
++//  leandros_wayland.h - MAME as a Wayland client (wl_shm + xdg_shell)
++//
++//  Used instead of the KMS path when WAYLAND_DISPLAY is set: under a
++//  compositor the display hardware belongs to the compositor, so MAME draws
++//  into a window. The buffer is the game's native resolution; wp_viewporter
++//  has the compositor scale it on the GPU. Presentation never blocks: a frame
++//  is dropped (and not even rendered) while the compositor has not asked for
++//  the next one, so MAME's own throttle paces emulation to the game's refresh.
++//
++//  Same design as leandros/scripts/vendor/doomgeneric/leandros_wayland.h.
++//
++//============================================================
++#ifndef MAME_OSD_LEANDROS_LEANDROSWAYLAND_H
++#define MAME_OSD_LEANDROS_LEANDROSWAYLAND_H
++
++#pragma once
++
++#include <cstdint>
++
++class render_target;
++
++// 1 window up, 0 no Wayland display configured, -1 configured but unusable
++// (the caller must not fall back to the display hardware).
++int  lwl_open(const char *title);
++bool lwl_active();
++bool lwl_closed();
++// Render one frame of `target` into the window if the compositor is ready for
++// one; otherwise only dispatch events. Never blocks.
++void lwl_update(render_target &target);
++void lwl_close();
++// Native buffer size, valid once lwl_update ran.
++int  lwl_width();
++int  lwl_height();
++
++#endif // MAME_OSD_LEANDROS_LEANDROSWAYLAND_H
+diff --git a/src/osd/leandros/leandros_window.cpp b/src/osd/leandros/leandros_window.cpp
+index 2eed7a821c4..00b5f056698 100644
+--- a/src/osd/leandros/leandros_window.cpp
++++ b/src/osd/leandros/leandros_window.cpp
+@@ -9,7 +9,9 @@
+ //============================================================
+ 
+ #include "leandros_window.h"
++#include "leandros_wayland.h"
+ 
++#include "emu.h"
+ #include "render.h"
+ #include "emucore.h"
+ #include "osdcore.h"
+@@ -50,6 +52,7 @@ leandros_window_info::leandros_window_info(
+ 	, m_drm_fd(-1)
+ 	, m_display_w(1024)
+ 	, m_display_h(768)
++	, m_wayland(false)
+ {
+ }
+ 
+@@ -61,6 +64,20 @@ leandros_window_info::~leandros_window_info()
+ 
+ bool leandros_window_info::window_init()
+ {
++	// Under a compositor (WAYLAND_DISPLAY set) MAME is a window, not the
++	// owner of the display: see leandros_wayland.cpp. A configured but
++	// unusable display must not fall back to KMS, which cosmic-comp owns.
++	int wl = lwl_open("MAME");
++	if (wl != 0)
++	{
++		if (wl < 0)
++			return true;
++		m_wayland = true;
++		create_target();
++		renderer_create(); // object only: its KMS create() is never called
++		return false;
++	}
++
+ 	m_drm_fd = open("/dev/dri/card0", O_RDWR, 0);
+ 	if (m_drm_fd < 0)
+ 	{
+@@ -107,6 +124,8 @@ bool leandros_window_info::window_init()
+ 
+ osd_dim leandros_window_info::get_size()
+ {
++	if (m_wayland)
++		return osd_dim(lwl_width(), lwl_height());
+ 	return osd_dim(m_display_w, m_display_h);
+ }
+ 
+@@ -114,6 +133,13 @@ void leandros_window_info::update()
+ {
+ 	if (target() == nullptr)
+ 		return;
++	if (m_wayland)
++	{
++		lwl_update(*target());
++		if (lwl_closed())
++			machine().schedule_exit();
++		return;
++	}
+ 
+ 	render_primitive_list *primlist = renderer().get_primitives();
+ 	if (primlist == nullptr)
+@@ -125,6 +151,8 @@ void leandros_window_info::update()
+ 
+ void leandros_window_info::complete_destroy()
+ {
++	if (m_wayland)
++		lwl_close();
+ 	renderer_reset();
+ 	if (m_drm_fd >= 0)
+ 	{
+diff --git a/src/osd/leandros/leandros_window.h b/src/osd/leandros/leandros_window.h
+index 4285839ec83..22a8a0e20a5 100644
+--- a/src/osd/leandros/leandros_window.h
++++ b/src/osd/leandros/leandros_window.h
+@@ -42,6 +42,7 @@ private:
+ 	int      m_drm_fd;
+ 	uint32_t m_display_w;
+ 	uint32_t m_display_h;
++	bool     m_wayland;
+ };
+ 
+ #endif // MAME_OSD_LEANDROS_LEANDROSWINDOW_H

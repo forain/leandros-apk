@@ -1,0 +1,210 @@
+From: forain <forain@users.noreply.github.com>
+Date: Sun, 25 Oct 2026 14:25:54 -0300
+Subject: [PATCH] leandros sound: stream through PipeWire (pw-cat) when a
+ session socket exists, fall back to the IPC port
+
+---
+ src/osd/leandros/leandros_sound.cpp | 158 +++++++++++++++++++++++++++-
+ 1 file changed, 156 insertions(+), 2 deletions(-)
+
+diff --git a/src/osd/leandros/leandros_sound.cpp b/src/osd/leandros/leandros_sound.cpp
+index 576ab5fd49f..daa583c7707 100644
+--- a/src/osd/leandros/leandros_sound.cpp
++++ b/src/osd/leandros/leandros_sound.cpp
+@@ -27,6 +27,9 @@
+ #include <vector>
+ #include <fcntl.h>
+ #include <unistd.h>
++#include <signal.h>
++#include <errno.h>
++#include <sys/wait.h>
+ 
+ 
+ namespace osd {
+@@ -133,6 +136,135 @@ static void audio_send_pcm(uint32_t port, const int16_t *buf, int n_int16)
+ }
+ 
+ 
++//============================================================
++//  PipeWire output (pw-cat)
++//
++//  The kernel audio device is single-writer. In a desktop
++//  session PipeWire's sink holds it, so direct IPC PCM is
++//  refused and the game is silent (also on a text VT while the
++//  desktop runs). When a PipeWire socket exists, hand the PCM
++//  to pw-cat over a pipe instead (same route as DOOM).
++//============================================================
++
++class pw_pipe
++{
++public:
++	~pw_pipe() { close_pipe(); }
++
++	bool active() const { return m_fd >= 0; }
++
++	// Start pw-cat if a PipeWire socket is reachable. true = PCM goes there.
++	bool open(uint32_t rate)
++	{
++		if (m_fd >= 0)
++			return true;
++		std::string xdg;
++		const char *dir = getenv("XDG_RUNTIME_DIR");
++		if (dir && *dir && access((std::string(dir) + "/pipewire-0").c_str(), F_OK) == 0)
++			xdg.clear();
++		else if (access("/run/user/1000/pipewire-0", F_OK) == 0)
++			xdg = "/run/user/1000";
++		else
++			return false;
++		if (access("/usr/bin/pw-cat", X_OK) != 0)
++			return false;
++
++		int fds[2];
++		if (pipe2(fds, O_CLOEXEC) != 0)
++			return false;
++		pid_t pid = fork();
++		if (pid < 0)
++		{
++			::close(fds[0]);
++			::close(fds[1]);
++			return false;
++		}
++		if (pid == 0)
++		{
++			dup2(fds[0], 0);
++			if (!xdg.empty())
++				setenv("XDG_RUNTIME_DIR", xdg.c_str(), 1);
++			std::string rs = std::to_string(rate);
++			execl("/usr/bin/pw-cat", "pw-cat", "--playback", "--media-role", "Game",
++					"--latency", "40ms", "--rate", rs.c_str(), "--channels", "2", "--format", "s16",
++					"-P", "{ application.name = MAME node.name = mame node.description = MAME }",
++					"-", (char *)nullptr);
++			_exit(127);
++		}
++		::close(fds[0]);
++		int fl = fcntl(fds[1], F_GETFL);
++		if (fl >= 0)
++			fcntl(fds[1], F_SETFL, fl | O_NONBLOCK);
++		signal(SIGPIPE, SIG_IGN);
++		m_fd = fds[1];
++		m_pid = pid;
++		m_written = 0;
++		// pw-cat reads through libsndfile: open with an endless WAV header.
++		const uint32_t byterate = rate * 4;
++		uint8_t hdr[44] = {
++			'R','I','F','F', 0xff,0xff,0xff,0xff, 'W','A','V','E',
++			'f','m','t',' ', 16,0,0,0, 1,0, 2,0, 0,0,0,0, 0,0,0,0, 4,0, 16,0,
++			'd','a','t','a', 0xff,0xff,0xff,0xff
++		};
++		memcpy(&hdr[24], &rate, 4);
++		memcpy(&hdr[28], &byterate, 4);
++		write_all(hdr, sizeof hdr);
++		return m_fd >= 0;
++	}
++
++	void write_all(const uint8_t *p, size_t len)
++	{
++		static const uint8_t zero[4] = {};
++		if (m_fd < 0)
++			return;
++		if (m_written & 3)
++		{
++			ssize_t r = ::write(m_fd, zero, 4 - (m_written & 3));
++			if (r > 0)
++				m_written += r;
++			if (m_written & 3)
++				return;
++		}
++		while (len)
++		{
++			ssize_t r = ::write(m_fd, p, len);
++			if (r > 0)
++			{
++				m_written += r;
++				p += r;
++				len -= r;
++				continue;
++			}
++			if (r < 0 && errno == EINTR)
++				continue;
++			if (r < 0 && errno != EAGAIN)
++				close_pipe(); // pw-cat died: caller falls back to the IPC port
++			return; // EAGAIN: the player is behind, drop
++		}
++	}
++
++	void close_pipe()
++	{
++		if (m_fd >= 0)
++		{
++			::close(m_fd);
++			m_fd = -1;
++		}
++		if (m_pid > 0)
++		{
++			kill(m_pid, SIGTERM);
++			waitpid(m_pid, nullptr, WNOHANG);
++			m_pid = -1;
++		}
++	}
++
++private:
++	int m_fd = -1;
++	pid_t m_pid = -1;
++	uint64_t m_written = 0;
++};
++
++
+ //============================================================
+ //  sound_leandros
+ //============================================================
+@@ -153,7 +285,15 @@ public:
+ 	virtual int init(osd_interface &/*osd*/, const osd_options &/*options*/) override
+ 	{
+ 		m_port = read_audio_port_from_auxv();
+-		if (m_port == 0xFFFFFFFFu)
++		const char *route = getenv("LEANDROS_MAME_AUDIO"); // "direct": old IPC-only path (A/B)
++		if (!(route && !strcmp(route, "direct")) && m_pw.open(44100))
++		{
++			osd_printf_verbose("leandros_sound: PipeWire stream via pw-cat\n");
++			osd_printf_warning("leandros_sound: PipeWire stream via pw-cat\n");
++			if (m_port == 0xFFFFFFFFu)
++				m_port = 0xFFFFFFFEu; // sentinel: PipeWire only, no IPC port
++		}
++		else if (m_port == 0xFFFFFFFFu)
+ 		{
+ 			osd_printf_warning("leandros_sound: audio server not found — silent mode\n");
+ 		}
+@@ -165,7 +305,7 @@ public:
+ 		return 0;
+ 	}
+ 
+-	virtual void exit() override {}
++	virtual void exit() override { m_pw.close_pipe(); }
+ 
+ 	// sound_module interface
+ 
+@@ -212,10 +352,24 @@ public:
+ 		if (m_port == 0xFFFFFFFFu || !buffer || samples_this_frame <= 0)
+ 			return;
+ 		// buffer is interleaved stereo S16; samples_this_frame is per-channel sample count
++		if (m_pw.active())
++		{
++			m_pw.write_all(reinterpret_cast<const uint8_t *>(buffer), samples_this_frame * 4);
++			if (m_pw.active())
++				return;
++			// pw-cat died: fall back to the direct port when there is one
++			if (m_port == 0xFFFFFFFEu)
++				m_port = read_audio_port_from_auxv();
++			if (m_port != 0xFFFFFFFFu)
++				audio_set_params(m_port, 44100, 2);
++		}
++		if (m_port == 0xFFFFFFFFu || m_port == 0xFFFFFFFEu)
++			return;
+ 		audio_send_pcm(m_port, buffer, samples_this_frame * 2);
+ 	}
+ 
+ private:
++	pw_pipe  m_pw;
+ 	uint32_t m_port;
+ 	uint32_t m_generation;
+ 	uint32_t m_next_stream_id;

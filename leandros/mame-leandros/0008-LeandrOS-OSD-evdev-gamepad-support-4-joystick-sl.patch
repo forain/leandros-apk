@@ -1,0 +1,384 @@
+From: forain <forain@users.noreply.github.com>
+Date: Tue, 27 Oct 2026 00:01:51 -0300
+Subject: [PATCH] LeandrOS OSD: evdev gamepad support (4 joystick slots,
+ hot-plug scan)
+
+---
+ src/osd/leandros/leandros_input.cpp | 325 ++++++++++++++++++++++++++++
+ 1 file changed, 325 insertions(+)
+
+diff --git a/src/osd/leandros/leandros_input.cpp b/src/osd/leandros/leandros_input.cpp
+index 1e1de73dbc8..22b4482fcf6 100644
+--- a/src/osd/leandros/leandros_input.cpp
++++ b/src/osd/leandros/leandros_input.cpp
+@@ -16,6 +16,10 @@
+ #include "interface/inputdev.h"
+ #include "interface/inputman.h"
+ 
++#include "modules/input/assignmenthelper.h"
++#include "interface/inputseq.h"
++#include "inpttype.h"
++
+ #include "leandros_wayland.h"
+ 
+ // Inline evdev definitions (avoids dependency on linux/input.h which is not in the sysroot)
+@@ -29,6 +33,7 @@ struct input_event {
+ };
+ static constexpr uint16_t EV_SYN = 0;
+ static constexpr uint16_t EV_KEY = 1;
++static constexpr uint16_t EV_ABS = 3;
+ // Linux key codes (stable ABI from uapi/linux/input-event-codes.h)
+ static constexpr uint16_t KEY_ESC        = 1;
+ static constexpr uint16_t KEY_1          = 2;
+@@ -143,6 +148,9 @@ static constexpr uint16_t KEY_RIGHTMETA  = 126;
+ #include <cstdio>
+ #include <cstdlib>
+ #include <array>
++#include <cerrno>
++#include <ctime>
++#include <algorithm>
+ 
+ 
+ namespace osd {
+@@ -273,6 +281,310 @@ static const keymap_entry s_keymap[] = {
+ 	{ KEY_KPSLASH,    ITEM_ID_SLASH_PAD,  "NumDiv",     "SLASHPAD"   },
+ };
+ 
++
++//============================================================
++//  Gamepad (evdev joystick) state
++//============================================================
++
++static constexpr int      PAD_SLOTS    = 4;
++static constexpr int      PAD_BUTTONS  = 16;
++static constexpr int      PAD_AXES     = 6;
++static constexpr int      PAD_FIRST_EV = 2;   // never touch event0 / event1
++static constexpr int      PAD_LAST_EV  = 15;
++static constexpr uint16_t ABS_X_ = 0x00, ABS_Y_ = 0x01, ABS_Z_ = 0x02;
++static constexpr uint16_t ABS_RX_ = 0x03, ABS_RY_ = 0x04, ABS_RZ_ = 0x05;
++static constexpr uint16_t ABS_HAT0X_ = 0x10, ABS_HAT0Y_ = 0x11;
++static constexpr uint16_t BTN_JOYSTICK_ = 0x120, BTN_SOUTH_ = 0x130;
++static constexpr uint16_t BTN_TRIGGER_HAPPY1_ = 0x2c0;
++
++struct pad_slot
++{
++	int     fd = -1;
++	int     event_index = -1;
++	int32_t axes[PAD_AXES] = {};
++	int32_t amin[PAD_AXES] = {};
++	int32_t amax[PAD_AXES] = {};
++	int32_t buttons[PAD_BUTTONS] = {};
++	int32_t hat_l = 0, hat_r = 0, hat_u = 0, hat_d = 0;
++	uint8_t hat_x_seen = 0;
++};
++static pad_slot s_pads[PAD_SLOTS];
++
++// Item order: X, Y, RX, RY, Z, RZ  ->  evdev ABS code
++static const uint16_t s_pad_abs_code[PAD_AXES] = { ABS_X_, ABS_Y_, ABS_RX_, ABS_RY_, ABS_Z_, ABS_RZ_ };
++
++// evdev button code -> MAME button index (-1 = ignore)
++static int pad_button_index(uint16_t code)
++{
++	switch (code)
++	{
++	case 0x130: return 0;   // SOUTH
++	case 0x131: return 1;   // EAST
++	case 0x133: return 2;   // NORTH
++	case 0x134: return 3;   // WEST
++	case 0x136: return 4;   // TL
++	case 0x137: return 5;   // TR
++	case 0x138: return 6;   // TL2
++	case 0x139: return 7;   // TR2
++	case 0x13a: return 8;   // SELECT
++	case 0x13b: return 9;   // START
++	case 0x13d: return 10;  // THUMBL
++	case 0x13e: return 11;  // THUMBR
++	case 0x13c: return 12;  // MODE
++	case 0x132: return 13;  // C
++	case 0x135: return 14;  // Z
++	case BTN_TRIGGER_HAPPY1_: return 15;
++	default: break;
++	}
++	if (code >= BTN_JOYSTICK_ && code < BTN_JOYSTICK_ + 16)
++		return code - BTN_JOYSTICK_;
++	return -1;
++}
++
++static s32 pad_axis_state(void * /*dev*/, void *item) { return *reinterpret_cast<int32_t *>(item); }
++static s32 pad_button_state(void * /*dev*/, void *item) { return *reinterpret_cast<int32_t *>(item) ? 1 : 0; }
++
++static constexpr unsigned pad_ioc(unsigned dir, unsigned type, unsigned nr, unsigned size)
++{
++	return (dir << 30) | (size << 16) | (type << 8) | nr;
++}
++static constexpr unsigned PAD_IOC_READ = 2;
++
++static bool pad_test_bit(const uint8_t *bits, size_t nbytes, unsigned bit)
++{
++	return (bit / 8 < nbytes) && (bits[bit / 8] & (1u << (bit % 8)));
++}
++
++class pad_helper : protected joystick_assignment_helper
++{
++public:
++	static void configure(input_device &dev, pad_slot &p)
++	{
++		input_device::assignment_vector as;
++		static const char *const axis_names[PAD_AXES] = { "X Axis", "Y Axis", "RX Axis", "RY Axis", "Z Axis", "RZ Axis" };
++		static const input_item_id axis_ids[PAD_AXES] = {
++				ITEM_ID_XAXIS, ITEM_ID_YAXIS, ITEM_ID_RXAXIS, ITEM_ID_RYAXIS, ITEM_ID_ZAXIS, ITEM_ID_RZAXIS };
++		input_item_id axis[PAD_AXES];
++		for (int i = 0; i < PAD_AXES; i++)
++			axis[i] = dev.add_item(axis_names[i], std::string_view(), axis_ids[i], pad_axis_state, &p.axes[i]);
++
++		input_item_id button[PAD_BUTTONS];
++		char name[16];
++		for (int i = 0; i < PAD_BUTTONS; i++)
++		{
++			snprintf(name, sizeof(name), "Button %d", i + 1);
++			button[i] = dev.add_item(name, std::string_view(), input_item_id(ITEM_ID_BUTTON1 + i), pad_button_state, &p.buttons[i]);
++			input_seq const seq(make_code(ITEM_CLASS_SWITCH, ITEM_MODIFIER_NONE, button[i]));
++			as.emplace_back(ioport_type(IPT_BUTTON1 + i), SEQ_TYPE_STANDARD, seq);
++			if (i == 0)
++				as.emplace_back(IPT_UI_SELECT, SEQ_TYPE_STANDARD, seq);
++			else if (i == 1)
++				as.emplace_back(IPT_UI_BACK, SEQ_TYPE_STANDARD, seq);
++			else if (i == 2)
++				as.emplace_back(IPT_UI_CLEAR, SEQ_TYPE_STANDARD, seq);
++			else if (i == 3)
++				as.emplace_back(IPT_UI_HELP, SEQ_TYPE_STANDARD, seq);
++		}
++
++		input_item_id const hl = dev.add_item("Hat Left", std::string_view(), ITEM_ID_HAT1LEFT, pad_button_state, &p.hat_l);
++		input_item_id const hr = dev.add_item("Hat Right", std::string_view(), ITEM_ID_HAT1RIGHT, pad_button_state, &p.hat_r);
++		input_item_id const hu = dev.add_item("Hat Up", std::string_view(), ITEM_ID_HAT1UP, pad_button_state, &p.hat_u);
++		input_item_id const hd = dev.add_item("Hat Down", std::string_view(), ITEM_ID_HAT1DOWN, pad_button_state, &p.hat_d);
++
++		// P1 Up/Down/Left/Right from the left stick and the d-pad
++		add_directional_assignments(as, axis[0], axis[1], hl, hr, hu, hd);
++
++		// twin sticks
++		as.emplace_back(IPT_JOYSTICKLEFT_LEFT,  SEQ_TYPE_STANDARD, input_seq(make_code(ITEM_CLASS_SWITCH, ITEM_MODIFIER_LEFT,  axis[0])));
++		as.emplace_back(IPT_JOYSTICKLEFT_RIGHT, SEQ_TYPE_STANDARD, input_seq(make_code(ITEM_CLASS_SWITCH, ITEM_MODIFIER_RIGHT, axis[0])));
++		as.emplace_back(IPT_JOYSTICKLEFT_UP,    SEQ_TYPE_STANDARD, input_seq(make_code(ITEM_CLASS_SWITCH, ITEM_MODIFIER_UP,    axis[1])));
++		as.emplace_back(IPT_JOYSTICKLEFT_DOWN,  SEQ_TYPE_STANDARD, input_seq(make_code(ITEM_CLASS_SWITCH, ITEM_MODIFIER_DOWN,  axis[1])));
++		as.emplace_back(IPT_JOYSTICKRIGHT_LEFT,  SEQ_TYPE_STANDARD, input_seq(make_code(ITEM_CLASS_SWITCH, ITEM_MODIFIER_LEFT,  axis[2])));
++		as.emplace_back(IPT_JOYSTICKRIGHT_RIGHT, SEQ_TYPE_STANDARD, input_seq(make_code(ITEM_CLASS_SWITCH, ITEM_MODIFIER_RIGHT, axis[2])));
++		as.emplace_back(IPT_JOYSTICKRIGHT_UP,    SEQ_TYPE_STANDARD, input_seq(make_code(ITEM_CLASS_SWITCH, ITEM_MODIFIER_UP,    axis[3])));
++		as.emplace_back(IPT_JOYSTICKRIGHT_DOWN,  SEQ_TYPE_STANDARD, input_seq(make_code(ITEM_CLASS_SWITCH, ITEM_MODIFIER_DOWN,  axis[3])));
++
++		dev.set_default_assignments(std::move(as));
++	}
++};
++
++static void pad_reset_state(pad_slot &p)
++{
++	for (int i = 0; i < PAD_AXES; i++)
++		p.axes[i] = 0;
++	for (int i = 0; i < PAD_BUTTONS; i++)
++		p.buttons[i] = 0;
++	p.hat_l = p.hat_r = p.hat_u = p.hat_d = 0;
++}
++
++static void pad_close(int slot)
++{
++	pad_slot &p = s_pads[slot];
++	if (p.fd >= 0)
++		close(p.fd);
++	osd_printf_info("[mame] joystick %d: event%d removed\n", slot + 1, p.event_index);
++	p.fd = -1;
++	p.event_index = -1;
++	pad_reset_state(p);
++}
++
++static int32_t pad_scale(const pad_slot &p, int axis, int32_t v)
++{
++	int64_t const lo = p.amin[axis], hi = p.amax[axis];
++	if (hi <= lo)
++		return 0;
++	v = std::clamp<int32_t>(v, int32_t(lo), int32_t(hi));
++	int64_t const r = osd::input_device::ABSOLUTE_MAX - int64_t(osd::input_device::ABSOLUTE_MIN);
++	return int32_t(int64_t(osd::input_device::ABSOLUTE_MIN) + (int64_t(v) - lo) * r / (hi - lo));
++}
++
++// Try to open /dev/input/event<idx> as a gamepad into slot; true on success.
++static bool pad_try_open(int idx, int slot)
++{
++	char path[40];
++	snprintf(path, sizeof(path), "/dev/input/event%d", idx);
++	int fd = open(path, O_RDONLY | O_NONBLOCK, 0);
++	if (fd < 0)
++		return false;
++
++	uint8_t evbits[8] = {}, keybits[96] = {}, absbits[8] = {};
++	bool ok = ioctl(fd, pad_ioc(PAD_IOC_READ, 'E', 0x20 + 0, sizeof(evbits)), evbits) >= 0
++			&& pad_test_bit(evbits, sizeof(evbits), EV_KEY) && pad_test_bit(evbits, sizeof(evbits), EV_ABS)
++			&& ioctl(fd, pad_ioc(PAD_IOC_READ, 'E', 0x20 + EV_KEY, sizeof(keybits)), keybits) >= 0
++			&& ioctl(fd, pad_ioc(PAD_IOC_READ, 'E', 0x20 + EV_ABS, sizeof(absbits)), absbits) >= 0
++			&& (pad_test_bit(keybits, sizeof(keybits), BTN_SOUTH_) || pad_test_bit(keybits, sizeof(keybits), BTN_JOYSTICK_))
++			&& pad_test_bit(absbits, sizeof(absbits), ABS_X_);
++	if (!ok)
++	{
++		close(fd);
++		return false;
++	}
++
++	pad_slot &p = s_pads[slot];
++	pad_reset_state(p);
++	for (int i = 0; i < PAD_AXES; i++)
++	{
++		int32_t info[6] = {};
++		p.amin[i] = -32768;
++		p.amax[i] = 32767;
++		if (pad_test_bit(absbits, sizeof(absbits), s_pad_abs_code[i])
++				&& ioctl(fd, pad_ioc(PAD_IOC_READ, 'E', 0x40 + s_pad_abs_code[i], sizeof(info)), info) >= 0
++				&& info[2] > info[1])
++		{
++			p.amin[i] = info[1];
++			p.amax[i] = info[2];
++			p.axes[i] = pad_scale(p, i, info[0]);
++		}
++		else if (s_pad_abs_code[i] == ABS_Z_ || s_pad_abs_code[i] == ABS_RZ_)
++		{
++			p.amin[i] = 0;
++			p.amax[i] = 255;
++		}
++		if (s_pad_abs_code[i] == ABS_Z_ || s_pad_abs_code[i] == ABS_RZ_)
++		{
++			// resting trigger reads as the bottom of the range
++			if (!pad_test_bit(absbits, sizeof(absbits), s_pad_abs_code[i]))
++				p.axes[i] = osd::input_device::ABSOLUTE_MIN;
++		}
++	}
++
++	char name[80] = {};
++	if (ioctl(fd, pad_ioc(PAD_IOC_READ, 'E', 0x06, sizeof(name) - 1), name) < 0)
++		strcpy(name, "unknown");
++
++	p.fd = fd;
++	p.event_index = idx;
++	osd_printf_info("[mame] joystick %d: %s (event%d)\n", slot + 1, name, idx);
++	return true;
++}
++
++static void pad_drain(int slot)
++{
++	pad_slot &p = s_pads[slot];
++	struct input_event ev;
++	while (p.fd >= 0)
++	{
++		ssize_t n = read(p.fd, &ev, sizeof(ev));
++		if (n < 0 && errno == EAGAIN)
++			break;
++		if (n < static_cast<ssize_t>(sizeof(ev)))
++		{
++			if (n < 0 && errno == EINTR)
++				continue;
++			pad_close(slot);
++			return;
++		}
++		if (ev.type == EV_KEY)
++		{
++			int const b = pad_button_index(ev.code);
++			if (b >= 0 && (ev.value == 0 || ev.value == 1))
++				p.buttons[b] = ev.value;
++		}
++		else if (ev.type == EV_ABS)
++		{
++			if (ev.code == ABS_HAT0X_)
++			{
++				p.hat_l = ev.value < 0;
++				p.hat_r = ev.value > 0;
++			}
++			else if (ev.code == ABS_HAT0Y_)
++			{
++				p.hat_u = ev.value < 0;
++				p.hat_d = ev.value > 0;
++			}
++			else
++			{
++				for (int i = 0; i < PAD_AXES; i++)
++					if (s_pad_abs_code[i] == ev.code)
++						p.axes[i] = pad_scale(p, i, ev.value);
++			}
++		}
++	}
++}
++
++static void pad_close_all()
++{
++	for (int i = 0; i < PAD_SLOTS; i++)
++	{
++		if (s_pads[i].fd >= 0)
++			close(s_pads[i].fd);
++		s_pads[i].fd = -1;
++		s_pads[i].event_index = -1;
++		pad_reset_state(s_pads[i]);
++	}
++}
++
++static void pad_poll()
++{
++	static int64_t s_last_scan_ms = -100000;
++	struct timespec ts;
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	int64_t const now = int64_t(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
++	if (now - s_last_scan_ms >= 1000)
++	{
++		s_last_scan_ms = now;
++		for (int idx = PAD_FIRST_EV; idx <= PAD_LAST_EV; idx++)
++		{
++			bool open_already = false;
++			int free_slot = -1;
++			for (int s = 0; s < PAD_SLOTS; s++)
++			{
++				if (s_pads[s].fd >= 0 && s_pads[s].event_index == idx)
++					open_already = true;
++				if (s_pads[s].fd < 0 && free_slot < 0)
++					free_slot = s;
++			}
++			if (open_already)
++				continue;
++			if (free_slot < 0)
++				break;
++			pad_try_open(idx, free_slot);
++		}
++	}
++	for (int s = 0; s < PAD_SLOTS; s++)
++		pad_drain(s);
++}
++
+ static s32 key_get_state(void * /*dev_internal*/, void *item_internal)
+ {
+ 	return *reinterpret_cast<int32_t *>(item_internal);
+@@ -317,6 +629,7 @@ public:
+ 
+ 	virtual void exit() override
+ 	{
++		pad_close_all();
+ 		if (m_ev_fd >= 0)
+ 		{
+ 			close(m_ev_fd);
+@@ -341,10 +654,22 @@ public:
+ 				             &s_key_states[e.linux_code]);
+ 			}
+ 		}
++
++		// Four stable gamepad devices; evdev nodes are bound to free slots
++		// as they appear (see pad_poll).
++		for (int i = 0; i < PAD_SLOTS; i++)
++		{
++			char name[16], id[24];
++			snprintf(name, sizeof(name), "Gamepad %d", i + 1);
++			snprintf(id, sizeof(id), "leandros-pad-%d", i);
++			input_device &jd = m_manager->add_device(DEVICE_CLASS_JOYSTICK, name, id);
++			pad_helper::configure(jd, s_pads[i]);
++		}
+ 	}
+ 
+ 	virtual void poll_if_necessary(bool /*relative_reset*/) override
+ 	{
++		pad_poll();
+ 		if (lwl_has_keyboard())
+ 		{
+ 			lwl_poll_input();

@@ -1,0 +1,56 @@
+From: forain <forain@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 09:09:07 -0300
+Subject: [PATCH] bx: recognise musl as a C runtime
+
+Alpine's fix-musl-bx without its file.cpp hunk (the LeandrOS OSD patch makes the same change): bx has no musl case,
+so with gcc on musl it falls back to BX_CRT_NONE and wants crt0.h.
+---
+ 3rdparty/bx/include/bx/platform.h | 7 +++++++
+ 3rdparty/bx/src/thread.cpp        | 2 +-
+ 2 files changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/3rdparty/bx/include/bx/platform.h b/3rdparty/bx/include/bx/platform.h
+index f14f9b680bf..dbf1c6d1c13 100644
+--- a/3rdparty/bx/include/bx/platform.h
++++ b/3rdparty/bx/include/bx/platform.h
+@@ -37,6 +37,10 @@
+ #define BX_CRT_MSVC   0
+ #define BX_CRT_NEWLIB 0
+ 
++#ifndef BX_CRT_MUSL
++#	define BX_CRT_MUSL 0
++#endif // BX_CRT_MUSL
++
+ #ifndef BX_CRT_NONE
+ #	define BX_CRT_NONE 0
+ #endif // BX_CRT_NONE
+@@ -255,6 +259,7 @@
+ 	&& !BX_CRT_LIBCXX \
+ 	&& !BX_CRT_MINGW  \
+ 	&& !BX_CRT_MSVC   \
++	&& !BX_CRT_MUSL   \
+ 	&& !BX_CRT_NEWLIB
+ #		undef  BX_CRT_NONE
+ #		define BX_CRT_NONE 1
+@@ -428,6 +433,8 @@
+ #	define BX_CRT_NAME "MSVC C Runtime"
+ #elif BX_CRT_MINGW
+ #	define BX_CRT_NAME "MinGW C Runtime"
++#elif BX_CRT_MUSL
++#	define BX_CRT_NAME "musl libc"
+ #elif BX_CRT_LIBCXX
+ #	define BX_CRT_NAME "Clang C Library"
+ #elif BX_CRT_NEWLIB
+diff --git a/3rdparty/bx/src/thread.cpp b/3rdparty/bx/src/thread.cpp
+index 162d4cafaf0..f138397e5f6 100644
+--- a/3rdparty/bx/src/thread.cpp
++++ b/3rdparty/bx/src/thread.cpp
+@@ -239,7 +239,7 @@ namespace bx
+ #elif  BX_PLATFORM_OSX \
+ 	|| BX_PLATFORM_IOS
+ 		pthread_setname_np(_name);
+-#elif BX_CRT_GLIBC && ! BX_PLATFORM_HURD
++#elif (BX_CRT_GLIBC || BX_CRT_MUSL) && ! BX_PLATFORM_HURD
+ 		pthread_setname_np(ti->m_handle, _name);
+ #elif BX_PLATFORM_LINUX
+ 		prctl(PR_SET_NAME,_name, 0, 0, 0);

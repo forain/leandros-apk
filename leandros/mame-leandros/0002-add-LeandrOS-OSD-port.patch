@@ -1,0 +1,2108 @@
+From: forain <forain@users.noreply.github.com>
+Date: Wed, 15 Jul 2026 09:56:35 -0300
+Subject: [PATCH] osd: add LeandrOS OSD port
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+DRM software renderer (rendersw into DRM framebuffers with page flip),
+evdev keyboard input, IPC-port sound output, plus the build glue
+(scripts/src/osd/leandros.lua) and small 3rdparty/core patches needed
+to cross-compile with zig cc against a musl/relibc sysroot.
+
+window_init() calls renderer().create() after renderer_create() —
+renderer_create() only instantiates the renderer object; the DRM
+framebuffers are allocated in osd_renderer::create(), and without
+this call every frame write was discarded.
+---
+ 3rdparty/bgfx/src/glcontext_egl.cpp   |   2 +-
+ 3rdparty/bx/src/file.cpp              |   1 +
+ 3rdparty/bx/src/thread.cpp            |   4 +
+ scripts/src/osd/leandros.lua          | 183 +++++++++++++
+ src/devices/bus/msx/cart/msxdos2.cpp  |   3 +
+ src/osd/leandros/leandros_input.cpp   | 368 ++++++++++++++++++++++++++
+ src/osd/leandros/leandros_main.cpp    |  36 +++
+ src/osd/leandros/leandros_monitor.cpp | 122 +++++++++
+ src/osd/leandros/leandros_opts.cpp    |  25 ++
+ src/osd/leandros/leandros_opts.h      |  17 ++
+ src/osd/leandros/leandros_osd.cpp     | 180 +++++++++++++
+ src/osd/leandros/leandros_osd.h       |  47 ++++
+ src/osd/leandros/leandros_osdlib.cpp  | 217 +++++++++++++++
+ src/osd/leandros/leandros_render.cpp  | 298 +++++++++++++++++++++
+ src/osd/leandros/leandros_sound.cpp   | 229 ++++++++++++++++
+ src/osd/leandros/leandros_window.cpp  | 119 +++++++++
+ src/osd/leandros/leandros_window.h    |  47 ++++
+ src/osd/leandros/window.h             |  13 +
+ src/osd/modules/lib/osdobj_common.cpp |   6 +
+ 19 files changed, 1916 insertions(+), 1 deletion(-)
+ create mode 100644 scripts/src/osd/leandros.lua
+ create mode 100644 src/osd/leandros/leandros_input.cpp
+ create mode 100644 src/osd/leandros/leandros_main.cpp
+ create mode 100644 src/osd/leandros/leandros_monitor.cpp
+ create mode 100644 src/osd/leandros/leandros_opts.cpp
+ create mode 100644 src/osd/leandros/leandros_opts.h
+ create mode 100644 src/osd/leandros/leandros_osd.cpp
+ create mode 100644 src/osd/leandros/leandros_osd.h
+ create mode 100644 src/osd/leandros/leandros_osdlib.cpp
+ create mode 100644 src/osd/leandros/leandros_render.cpp
+ create mode 100644 src/osd/leandros/leandros_sound.cpp
+ create mode 100644 src/osd/leandros/leandros_window.cpp
+ create mode 100644 src/osd/leandros/leandros_window.h
+ create mode 100644 src/osd/leandros/window.h
+
+diff --git a/3rdparty/bgfx/src/glcontext_egl.cpp b/3rdparty/bgfx/src/glcontext_egl.cpp
+index 85de92e1df5..e40c1d526d6 100644
+--- a/3rdparty/bgfx/src/glcontext_egl.cpp
++++ b/3rdparty/bgfx/src/glcontext_egl.cpp
+@@ -267,7 +267,7 @@ WL_EGL_IMPORT
+ 			}
+ #	endif // BX_PLATFORM_WINDOWS
+ 
+-			m_display = eglGetDisplay(NULL == ndt ? EGL_DEFAULT_DISPLAY : ndt);
++			m_display = eglGetDisplay((EGLNativeDisplayType)0 == ndt ? EGL_DEFAULT_DISPLAY : ndt);
+ 			BGFX_FATAL(m_display != EGL_NO_DISPLAY, Fatal::UnableToInitialize, "Failed to create display %p", m_display);
+ 
+ 			EGLint major = 0;
+diff --git a/3rdparty/bx/src/file.cpp b/3rdparty/bx/src/file.cpp
+index dab862006ae..9b552a1a85c 100644
+--- a/3rdparty/bx/src/file.cpp
++++ b/3rdparty/bx/src/file.cpp
+@@ -75,6 +75,7 @@ namespace bx
+ 	  || BX_PLATFORM_BSD     \
+ 	  || BX_PLATFORM_HAIKU   \
+ 	  || BX_PLATFORM_IOS     \
++	  || BX_PLATFORM_LINUX   \
+ 	  || BX_PLATFORM_OSX
+ #		define fseeko64 fseeko
+ #		define ftello64 ftello
+diff --git a/3rdparty/bx/src/thread.cpp b/3rdparty/bx/src/thread.cpp
+index f138397e5f6..d99829b2334 100644
+--- a/3rdparty/bx/src/thread.cpp
++++ b/3rdparty/bx/src/thread.cpp
+@@ -6,6 +6,10 @@
+ #include <bx/os.h>
+ #include <bx/thread.h>
+ 
++#if BX_PLATFORM_LINUX
++#	include <sys/prctl.h>
++#endif // BX_PLATFORM_LINUX
++
+ #if BX_CONFIG_SUPPORTS_THREADING
+ 
+ #if BX_PLATFORM_WINDOWS && !BX_CRT_NONE
+diff --git a/scripts/src/osd/leandros.lua b/scripts/src/osd/leandros.lua
+new file mode 100644
+index 00000000000..fdff33f9b85
+--- /dev/null
++++ b/scripts/src/osd/leandros.lua
+@@ -0,0 +1,183 @@
++-- license:BSD-3-Clause
++-- copyright-holders:LeandrOS contributors
++
++---------------------------------------------------------------------------
++--
++--   leandros.lua
++--
++--   Rules for building MAME with the LeandrOS OSD backend.
++--   Cross-compilation targets: x86_64-unknown-leandros, aarch64-unknown-leandros
++--
++--   Design: We use osdmodulesbuild() to pull in all shared module files.
++--   Platform-specific files (SDL, Win32, macOS) are guarded by OSD_SDL /
++--   OSD_WINDOWS / etc. defines and fall back to MODULE_NOT_SUPPORTED stubs
++--   when those defines are absent, so they compile cleanly without SDL or
++--   Win32 headers being present in the cross-compilation sysroot.
++--
++---------------------------------------------------------------------------
++
++dofile("modules.lua")
++
++-- Declare options not covered by modules.lua / sdl.lua (since we don't load sdl.lua)
++newoption {
++	trigger = "NO_X11",
++	description = "Disable use of X11",
++	allowed = { { "0", "Enable X11" }, { "1", "Disable X11" } },
++}
++
++newoption {
++	trigger = "NO_USE_XINPUT",
++	description = "Disable use of Xinput",
++	allowed = { { "0", "Enable Xinput" }, { "1", "Disable Xinput" } },
++}
++
++newoption {
++	trigger = "NO_USE_XINPUT_WII_LIGHTGUN_HACK",
++	description = "Disable use of Xinput Wii Lightgun Hack",
++	allowed = { { "0", "Enable" }, { "1", "Disable" } },
++}
++
++-- Disable optional subsystems that require absent platform libraries.
++-- These GENie options control which source files osdmodulesbuild() includes.
++_OPTIONS["NO_OPENGL"]       = "1"
++_OPTIONS["NO_USE_MIDI"]     = "1"
++_OPTIONS["NO_USE_XINPUT"]   = "1"
++_OPTIONS["NO_USE_XINPUT_WII_LIGHTGUN_HACK"] = "1"
++_OPTIONS["NO_X11"]          = "1"
++_OPTIONS["USE_QTDEBUG"]     = "0"
++
++if not _OPTIONS["targetos"] then
++	_OPTIONS["targetos"] = "linux"
++end
++
++
++function maintargetosdoptions(_target, _subtarget)
++	-- LeandrOS is a static-only binary
++	linkoptions {
++		"-static",
++	}
++end
++
++
++-- Configuration applied to every leandros project
++function leandros_cfg()
++	defines {
++		"LEANDROS_OSD=1",
++		"__leandros__=1",
++		"OSD_LEANDROS",
++		-- Use POSIX stat (not stat64) — on 64-bit relibc, stat is already 64-bit
++		"SDLMAME_NO64BITIO",
++		-- Suppress optional backends we don't have libraries for
++		"NO_USE_MIDI=1",
++		"NO_USE_PORTAUDIO=1",
++		"NO_USE_PULSEAUDIO=1",
++		"NO_USE_PIPEWIRE=1",
++		"NO_USE_XINPUT=1",
++		-- OpenGL disabled (NO_OPENGL=1 is set at GENie level above)
++		"USE_OPENGL=0",
++	}
++
++	includedirs {
++		MAME_DIR .. "src/osd/leandros",
++	}
++end
++
++
++project ("osd_" .. _OPTIONS["osd"])
++	uuid (os.uuid("osd_" .. _OPTIONS["osd"]))
++	kind (LIBTYPE)
++
++	leandros_cfg()
++	osdmodulesbuild()
++
++	includedirs {
++		MAME_DIR .. "src/emu",
++		MAME_DIR .. "src/devices",
++		MAME_DIR .. "src/osd",
++		MAME_DIR .. "src/lib",
++		MAME_DIR .. "src/lib/util",
++		MAME_DIR .. "src/osd/modules/render",
++		MAME_DIR .. "src/osd/modules/input",
++		MAME_DIR .. "src/osd/modules/sound",
++		MAME_DIR .. "src/osd/modules/lib",
++		MAME_DIR .. "src/osd/modules/monitor",
++		MAME_DIR .. "3rdparty",
++		MAME_DIR .. "src/osd/leandros",
++	}
++
++	files {
++		MAME_DIR .. "src/osd/osdepend.h",
++		MAME_DIR .. "src/osd/modules/osdwindow.cpp",
++		MAME_DIR .. "src/osd/modules/osdwindow.h",
++		-- LeandrOS OSD files
++		MAME_DIR .. "src/osd/leandros/leandros_opts.cpp",
++		MAME_DIR .. "src/osd/leandros/leandros_opts.h",
++		MAME_DIR .. "src/osd/leandros/leandros_osd.cpp",
++		MAME_DIR .. "src/osd/leandros/leandros_osd.h",
++		MAME_DIR .. "src/osd/leandros/leandros_main.cpp",
++		MAME_DIR .. "src/osd/leandros/leandros_window.cpp",
++		MAME_DIR .. "src/osd/leandros/leandros_window.h",
++		MAME_DIR .. "src/osd/leandros/leandros_render.cpp",
++		MAME_DIR .. "src/osd/leandros/leandros_input.cpp",
++		MAME_DIR .. "src/osd/leandros/leandros_sound.cpp",
++		MAME_DIR .. "src/osd/leandros/leandros_monitor.cpp",
++	}
++
++
++project ("qtdbg_" .. _OPTIONS["osd"])
++	uuid (os.uuid("qtdbg_" .. _OPTIONS["osd"]))
++	kind (LIBTYPE)
++
++	leandros_cfg()
++
++	includedirs {
++		MAME_DIR .. "src/emu",
++		MAME_DIR .. "src/devices",
++		MAME_DIR .. "src/osd",
++		MAME_DIR .. "src/lib",
++		MAME_DIR .. "src/lib/util",
++		MAME_DIR .. "src/osd/modules/render",
++		MAME_DIR .. "3rdparty",
++	}
++
++	qtdebuggerbuild()
++
++
++project ("ocore_" .. _OPTIONS["osd"])
++	uuid (os.uuid("ocore_" .. _OPTIONS["osd"]))
++	kind (LIBTYPE)
++
++	removeflags {
++		"SingleOutputDir",
++	}
++
++	leandros_cfg()
++
++	includedirs {
++		MAME_DIR .. "src/emu",
++		MAME_DIR .. "src/osd",
++		MAME_DIR .. "src/lib",
++		MAME_DIR .. "src/lib/util",
++		MAME_DIR .. "src/osd/leandros",
++	}
++
++	files {
++		MAME_DIR .. "src/osd/osdcore.cpp",
++		MAME_DIR .. "src/osd/osdcore.h",
++		MAME_DIR .. "src/osd/osdfile.h",
++		MAME_DIR .. "src/osd/strconv.cpp",
++		MAME_DIR .. "src/osd/strconv.h",
++		MAME_DIR .. "src/osd/osdsync.cpp",
++		MAME_DIR .. "src/osd/osdsync.h",
++		MAME_DIR .. "src/osd/modules/osdmodule.cpp",
++		MAME_DIR .. "src/osd/modules/osdmodule.h",
++		MAME_DIR .. "src/osd/modules/lib/osdlib.h",
++		-- LeandrOS osdlib replaces osdlib_unix.cpp
++		MAME_DIR .. "src/osd/leandros/leandros_osdlib.cpp",
++		-- POSIX file I/O (LeandrOS is POSIX-compatible)
++		MAME_DIR .. "src/osd/modules/file/posixdir.cpp",
++		MAME_DIR .. "src/osd/modules/file/posixfile.cpp",
++		MAME_DIR .. "src/osd/modules/file/posixfile.h",
++		MAME_DIR .. "src/osd/modules/file/posixptty.cpp",
++		MAME_DIR .. "src/osd/modules/file/posixsocket.cpp",
++	}
+diff --git a/src/devices/bus/msx/cart/msxdos2.cpp b/src/devices/bus/msx/cart/msxdos2.cpp
+index 2dc969fe091..e2b6dc8e2e5 100644
+--- a/src/devices/bus/msx/cart/msxdos2.cpp
++++ b/src/devices/bus/msx/cart/msxdos2.cpp
+@@ -39,6 +39,9 @@ protected:
+ 
+ 	void bank_w(u8 data);
+ 
++#ifdef PAGE_SIZE
++#undef PAGE_SIZE
++#endif
+ 	static inline constexpr unsigned PAGE_SIZE = 0x4000;
+ 
+ 	memory_bank_creator m_rombank;
+diff --git a/src/osd/leandros/leandros_input.cpp b/src/osd/leandros/leandros_input.cpp
+new file mode 100644
+index 00000000000..9e9e54720ba
+--- /dev/null
++++ b/src/osd/leandros/leandros_input.cpp
+@@ -0,0 +1,368 @@
++// license:BSD-3-Clause
++// copyright-holders:LeandrOS contributors
++//============================================================
++//
++//  leandros_input.cpp - LeandrOS evdev keyboard input module
++//
++//  Reads Linux-compatible input_event structs from /dev/input/event0.
++//  Key states are stored in an array; MAME polls each state via a
++//  getstate callback registered with input_manager::add_device().
++//
++//============================================================
++
++#include "modules/input/input_module.h"
++
++#include "modules/osdmodule.h"
++#include "interface/inputdev.h"
++#include "interface/inputman.h"
++
++// Inline evdev definitions (avoids dependency on linux/input.h which is not in the sysroot)
++#include <sys/ioctl.h>
++struct input_event {
++	uint64_t time_sec;
++	uint32_t time_usec;
++	uint16_t type;
++	uint16_t code;
++	int32_t  value;
++};
++static constexpr uint16_t EV_SYN = 0;
++static constexpr uint16_t EV_KEY = 1;
++// Linux key codes (stable ABI from uapi/linux/input-event-codes.h)
++static constexpr uint16_t KEY_ESC        = 1;
++static constexpr uint16_t KEY_1          = 2;
++static constexpr uint16_t KEY_2          = 3;
++static constexpr uint16_t KEY_3          = 4;
++static constexpr uint16_t KEY_4          = 5;
++static constexpr uint16_t KEY_5          = 6;
++static constexpr uint16_t KEY_6          = 7;
++static constexpr uint16_t KEY_7          = 8;
++static constexpr uint16_t KEY_8          = 9;
++static constexpr uint16_t KEY_9          = 10;
++static constexpr uint16_t KEY_0          = 11;
++static constexpr uint16_t KEY_MINUS      = 12;
++static constexpr uint16_t KEY_EQUAL      = 13;
++static constexpr uint16_t KEY_BACKSPACE  = 14;
++static constexpr uint16_t KEY_TAB        = 15;
++static constexpr uint16_t KEY_Q          = 16;
++static constexpr uint16_t KEY_W          = 17;
++static constexpr uint16_t KEY_E          = 18;
++static constexpr uint16_t KEY_R          = 19;
++static constexpr uint16_t KEY_T          = 20;
++static constexpr uint16_t KEY_Y          = 21;
++static constexpr uint16_t KEY_U          = 22;
++static constexpr uint16_t KEY_I          = 23;
++static constexpr uint16_t KEY_O          = 24;
++static constexpr uint16_t KEY_P          = 25;
++static constexpr uint16_t KEY_LEFTBRACE  = 26;
++static constexpr uint16_t KEY_RIGHTBRACE = 27;
++static constexpr uint16_t KEY_ENTER      = 28;
++static constexpr uint16_t KEY_LEFTCTRL   = 29;
++static constexpr uint16_t KEY_A          = 30;
++static constexpr uint16_t KEY_S          = 31;
++static constexpr uint16_t KEY_D          = 32;
++static constexpr uint16_t KEY_F          = 33;
++static constexpr uint16_t KEY_G          = 34;
++static constexpr uint16_t KEY_H          = 35;
++static constexpr uint16_t KEY_J          = 36;
++static constexpr uint16_t KEY_K          = 37;
++static constexpr uint16_t KEY_L          = 38;
++static constexpr uint16_t KEY_SEMICOLON  = 39;
++static constexpr uint16_t KEY_APOSTROPHE = 40;
++static constexpr uint16_t KEY_GRAVE      = 41;
++static constexpr uint16_t KEY_LEFTSHIFT  = 42;
++static constexpr uint16_t KEY_BACKSLASH  = 43;
++static constexpr uint16_t KEY_Z          = 44;
++static constexpr uint16_t KEY_X          = 45;
++static constexpr uint16_t KEY_C          = 46;
++static constexpr uint16_t KEY_V          = 47;
++static constexpr uint16_t KEY_B          = 48;
++static constexpr uint16_t KEY_N          = 49;
++static constexpr uint16_t KEY_M          = 50;
++static constexpr uint16_t KEY_COMMA      = 51;
++static constexpr uint16_t KEY_DOT        = 52;
++static constexpr uint16_t KEY_SLASH      = 53;
++static constexpr uint16_t KEY_RIGHTSHIFT = 54;
++static constexpr uint16_t KEY_KPASTERISK = 55;
++static constexpr uint16_t KEY_LEFTALT    = 56;
++static constexpr uint16_t KEY_SPACE      = 57;
++static constexpr uint16_t KEY_CAPSLOCK   = 58;
++static constexpr uint16_t KEY_F1         = 59;
++static constexpr uint16_t KEY_F2         = 60;
++static constexpr uint16_t KEY_F3         = 61;
++static constexpr uint16_t KEY_F4         = 62;
++static constexpr uint16_t KEY_F5         = 63;
++static constexpr uint16_t KEY_F6         = 64;
++static constexpr uint16_t KEY_F7         = 65;
++static constexpr uint16_t KEY_F8         = 66;
++static constexpr uint16_t KEY_F9         = 67;
++static constexpr uint16_t KEY_F10        = 68;
++static constexpr uint16_t KEY_NUMLOCK    = 69;
++static constexpr uint16_t KEY_SCROLLLOCK = 70;
++static constexpr uint16_t KEY_KP7        = 71;
++static constexpr uint16_t KEY_KP8        = 72;
++static constexpr uint16_t KEY_KP9        = 73;
++static constexpr uint16_t KEY_KPMINUS    = 74;
++static constexpr uint16_t KEY_KP4        = 75;
++static constexpr uint16_t KEY_KP5        = 76;
++static constexpr uint16_t KEY_KP6        = 77;
++static constexpr uint16_t KEY_KPPLUS     = 78;
++static constexpr uint16_t KEY_KP1        = 79;
++static constexpr uint16_t KEY_KP2        = 80;
++static constexpr uint16_t KEY_KP3        = 81;
++static constexpr uint16_t KEY_KP0        = 82;
++static constexpr uint16_t KEY_KPDOT      = 83;
++static constexpr uint16_t KEY_F11        = 87;
++static constexpr uint16_t KEY_F12        = 88;
++static constexpr uint16_t KEY_KPENTER    = 96;
++static constexpr uint16_t KEY_RIGHTCTRL  = 97;
++static constexpr uint16_t KEY_KPSLASH    = 98;
++static constexpr uint16_t KEY_RIGHTALT   = 100;
++static constexpr uint16_t KEY_HOME       = 102;
++static constexpr uint16_t KEY_UP         = 103;
++static constexpr uint16_t KEY_PAGEUP     = 104;
++static constexpr uint16_t KEY_LEFT       = 105;
++static constexpr uint16_t KEY_RIGHT      = 106;
++static constexpr uint16_t KEY_END        = 107;
++static constexpr uint16_t KEY_DOWN       = 108;
++static constexpr uint16_t KEY_PAGEDOWN   = 109;
++static constexpr uint16_t KEY_INSERT     = 110;
++static constexpr uint16_t KEY_DELETE     = 111;
++static constexpr uint16_t KEY_PAUSE      = 119;
++static constexpr uint16_t KEY_LEFTMETA   = 125;
++static constexpr uint16_t KEY_RIGHTMETA  = 126;
++
++#include "osdcore.h"
++#include "emu.h"
++
++#include <fcntl.h>
++#include <unistd.h>
++#include <cstdint>
++#include <cstring>
++#include <cstdio>
++#include <array>
++
++
++namespace osd {
++
++namespace {
++
++//============================================================
++//  Key state table
++//============================================================
++
++// We keep a flat int32_t state per Linux key code up to KEY_CNT.
++static constexpr int KEY_STATE_COUNT = 512;
++static int32_t s_key_states[KEY_STATE_COUNT] = {};
++
++
++//============================================================
++//  evdev key-code → MAME item-id table
++//============================================================
++
++struct keymap_entry
++{
++	uint16_t      linux_code;
++	input_item_id mame_id;
++	const char   *name;
++	const char   *token;
++};
++
++static const keymap_entry s_keymap[] = {
++	{ KEY_A,          ITEM_ID_A,          "A",          "A"          },
++	{ KEY_B,          ITEM_ID_B,          "B",          "B"          },
++	{ KEY_C,          ITEM_ID_C,          "C",          "C"          },
++	{ KEY_D,          ITEM_ID_D,          "D",          "D"          },
++	{ KEY_E,          ITEM_ID_E,          "E",          "E"          },
++	{ KEY_F,          ITEM_ID_F,          "F",          "F"          },
++	{ KEY_G,          ITEM_ID_G,          "G",          "G"          },
++	{ KEY_H,          ITEM_ID_H,          "H",          "H"          },
++	{ KEY_I,          ITEM_ID_I,          "I",          "I"          },
++	{ KEY_J,          ITEM_ID_J,          "J",          "J"          },
++	{ KEY_K,          ITEM_ID_K,          "K",          "K"          },
++	{ KEY_L,          ITEM_ID_L,          "L",          "L"          },
++	{ KEY_M,          ITEM_ID_M,          "M",          "M"          },
++	{ KEY_N,          ITEM_ID_N,          "N",          "N"          },
++	{ KEY_O,          ITEM_ID_O,          "O",          "O"          },
++	{ KEY_P,          ITEM_ID_P,          "P",          "P"          },
++	{ KEY_Q,          ITEM_ID_Q,          "Q",          "Q"          },
++	{ KEY_R,          ITEM_ID_R,          "R",          "R"          },
++	{ KEY_S,          ITEM_ID_S,          "S",          "S"          },
++	{ KEY_T,          ITEM_ID_T,          "T",          "T"          },
++	{ KEY_U,          ITEM_ID_U,          "U",          "U"          },
++	{ KEY_V,          ITEM_ID_V,          "V",          "V"          },
++	{ KEY_W,          ITEM_ID_W,          "W",          "W"          },
++	{ KEY_X,          ITEM_ID_X,          "X",          "X"          },
++	{ KEY_Y,          ITEM_ID_Y,          "Y",          "Y"          },
++	{ KEY_Z,          ITEM_ID_Z,          "Z",          "Z"          },
++	{ KEY_0,          ITEM_ID_0,          "0",          "0"          },
++	{ KEY_1,          ITEM_ID_1,          "1",          "1"          },
++	{ KEY_2,          ITEM_ID_2,          "2",          "2"          },
++	{ KEY_3,          ITEM_ID_3,          "3",          "3"          },
++	{ KEY_4,          ITEM_ID_4,          "4",          "4"          },
++	{ KEY_5,          ITEM_ID_5,          "5",          "5"          },
++	{ KEY_6,          ITEM_ID_6,          "6",          "6"          },
++	{ KEY_7,          ITEM_ID_7,          "7",          "7"          },
++	{ KEY_8,          ITEM_ID_8,          "8",          "8"          },
++	{ KEY_9,          ITEM_ID_9,          "9",          "9"          },
++	{ KEY_ESC,        ITEM_ID_ESC,        "Escape",     "ESC"        },
++	{ KEY_ENTER,      ITEM_ID_ENTER,      "Enter",      "ENTER"      },
++	{ KEY_SPACE,      ITEM_ID_SPACE,      "Space",      "SPACE"      },
++	{ KEY_UP,         ITEM_ID_UP,         "Up",         "UP"         },
++	{ KEY_DOWN,       ITEM_ID_DOWN,       "Down",       "DOWN"       },
++	{ KEY_LEFT,       ITEM_ID_LEFT,       "Left",       "LEFT"       },
++	{ KEY_RIGHT,      ITEM_ID_RIGHT,      "Right",      "RIGHT"      },
++	{ KEY_LEFTCTRL,   ITEM_ID_LCONTROL,   "LCtrl",      "LCONTROL"   },
++	{ KEY_RIGHTCTRL,  ITEM_ID_RCONTROL,   "RCtrl",      "RCONTROL"   },
++	{ KEY_LEFTALT,    ITEM_ID_LALT,       "LAlt",       "LALT"       },
++	{ KEY_RIGHTALT,   ITEM_ID_RALT,       "RAlt",       "RALT"       },
++	{ KEY_LEFTSHIFT,  ITEM_ID_LSHIFT,     "LShift",     "LSHIFT"     },
++	{ KEY_RIGHTSHIFT, ITEM_ID_RSHIFT,     "RShift",     "RSHIFT"     },
++	{ KEY_TAB,        ITEM_ID_TAB,        "Tab",        "TAB"        },
++	{ KEY_BACKSPACE,  ITEM_ID_BACKSPACE,  "Backspace",  "BACKSPACE"  },
++	{ KEY_DELETE,     ITEM_ID_DEL,        "Delete",     "DEL"        },
++	{ KEY_INSERT,     ITEM_ID_INSERT,     "Insert",     "INSERT"     },
++	{ KEY_HOME,       ITEM_ID_HOME,       "Home",       "HOME"       },
++	{ KEY_END,        ITEM_ID_END,        "End",        "END"        },
++	{ KEY_PAGEUP,     ITEM_ID_PGUP,       "PgUp",       "PGUP"       },
++	{ KEY_PAGEDOWN,   ITEM_ID_PGDN,       "PgDn",       "PGDN"       },
++	{ KEY_F1,         ITEM_ID_F1,         "F1",         "F1"         },
++	{ KEY_F2,         ITEM_ID_F2,         "F2",         "F2"         },
++	{ KEY_F3,         ITEM_ID_F3,         "F3",         "F3"         },
++	{ KEY_F4,         ITEM_ID_F4,         "F4",         "F4"         },
++	{ KEY_F5,         ITEM_ID_F5,         "F5",         "F5"         },
++	{ KEY_F6,         ITEM_ID_F6,         "F6",         "F6"         },
++	{ KEY_F7,         ITEM_ID_F7,         "F7",         "F7"         },
++	{ KEY_F8,         ITEM_ID_F8,         "F8",         "F8"         },
++	{ KEY_F9,         ITEM_ID_F9,         "F9",         "F9"         },
++	{ KEY_F10,        ITEM_ID_F10,        "F10",        "F10"        },
++	{ KEY_F11,        ITEM_ID_F11,        "F11",        "F11"        },
++	{ KEY_F12,        ITEM_ID_F12,        "F12",        "F12"        },
++	{ KEY_MINUS,      ITEM_ID_MINUS,      "Minus",      "MINUS"      },
++	{ KEY_EQUAL,      ITEM_ID_EQUALS,     "Equals",     "EQUALS"     },
++	{ KEY_COMMA,      ITEM_ID_COMMA,      "Comma",      "COMMA"      },
++	{ KEY_DOT,        ITEM_ID_STOP,       "Period",     "STOP"       },
++	{ KEY_SEMICOLON,  ITEM_ID_COLON,      "Semicolon",  "COLON"      },
++	{ KEY_APOSTROPHE, ITEM_ID_QUOTE,      "Quote",      "QUOTE"      },
++	{ KEY_GRAVE,      ITEM_ID_TILDE,      "Tilde",      "TILDE"      },
++	{ KEY_LEFTBRACE,  ITEM_ID_OPENBRACE,  "LBrace",     "OPENBRACE"  },
++	{ KEY_RIGHTBRACE, ITEM_ID_CLOSEBRACE, "RBrace",     "CLOSEBRACE" },
++	{ KEY_BACKSLASH,  ITEM_ID_BACKSLASH,  "Backslash",  "BACKSLASH"  },
++	{ KEY_SLASH,      ITEM_ID_SLASH,      "Slash",      "SLASH"      },
++	{ KEY_CAPSLOCK,   ITEM_ID_CAPSLOCK,   "Capslock",   "CAPSLOCK"   },
++	{ KEY_SCROLLLOCK, ITEM_ID_SCRLOCK,    "ScrollLock", "SCRLOCK"    },
++	{ KEY_NUMLOCK,    ITEM_ID_NUMLOCK,    "Numlock",    "NUMLOCK"    },
++	{ KEY_PAUSE,      ITEM_ID_PAUSE,      "Pause",      "PAUSE"      },
++	{ KEY_KP0,        ITEM_ID_0_PAD,      "Num0",       "0PAD"       },
++	{ KEY_KP1,        ITEM_ID_1_PAD,      "Num1",       "1PAD"       },
++	{ KEY_KP2,        ITEM_ID_2_PAD,      "Num2",       "2PAD"       },
++	{ KEY_KP3,        ITEM_ID_3_PAD,      "Num3",       "3PAD"       },
++	{ KEY_KP4,        ITEM_ID_4_PAD,      "Num4",       "4PAD"       },
++	{ KEY_KP5,        ITEM_ID_5_PAD,      "Num5",       "5PAD"       },
++	{ KEY_KP6,        ITEM_ID_6_PAD,      "Num6",       "6PAD"       },
++	{ KEY_KP7,        ITEM_ID_7_PAD,      "Num7",       "7PAD"       },
++	{ KEY_KP8,        ITEM_ID_8_PAD,      "Num8",       "8PAD"       },
++	{ KEY_KP9,        ITEM_ID_9_PAD,      "Num9",       "9PAD"       },
++	{ KEY_KPDOT,      ITEM_ID_DEL_PAD,    "NumDot",     "DELPAD"     },
++	{ KEY_KPENTER,    ITEM_ID_ENTER_PAD,  "NumEnter",   "ENTERPAD"   },
++	{ KEY_KPPLUS,     ITEM_ID_PLUS_PAD,   "NumPlus",    "PLUSPAD"    },
++	{ KEY_KPMINUS,    ITEM_ID_MINUS_PAD,  "NumMinus",   "MINUSPAD"   },
++	{ KEY_KPASTERISK, ITEM_ID_ASTERISK,   "NumMul",     "ASTERISK"   },
++	{ KEY_KPSLASH,    ITEM_ID_SLASH_PAD,  "NumDiv",     "SLASHPAD"   },
++};
++
++static s32 key_get_state(void * /*dev_internal*/, void *item_internal)
++{
++	return *reinterpret_cast<int32_t *>(item_internal);
++}
++
++
++//============================================================
++//  keyboard_leandros
++//============================================================
++
++class keyboard_leandros : public osd_module, public input_module
++{
++public:
++	keyboard_leandros()
++		: osd_module(OSD_KEYBOARDINPUT_PROVIDER, "leandros")
++		, m_ev_fd(-1)
++		, m_manager(nullptr)
++	{
++	}
++
++	virtual ~keyboard_leandros()
++	{
++		if (m_ev_fd >= 0)
++			close(m_ev_fd);
++	}
++
++	virtual int init(osd_interface &/*osd*/, const osd_options &/*options*/) override
++	{
++		memset(s_key_states, 0, sizeof(s_key_states));
++		m_ev_fd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK, 0);
++		if (m_ev_fd < 0)
++			osd_printf_warning("leandros_input: /dev/input/event0 unavailable — no keyboard\n");
++		return 0;
++	}
++
++	virtual void exit() override
++	{
++		if (m_ev_fd >= 0)
++		{
++			close(m_ev_fd);
++			m_ev_fd = -1;
++		}
++	}
++
++	virtual void input_init(running_machine &machine) override
++	{
++		m_manager = &machine.input();
++
++		// Register a single keyboard device and map all keys
++		input_device &dev = m_manager->add_device(
++			DEVICE_CLASS_KEYBOARD, "LeandrOS Keyboard", "leandros-kbd-0");
++
++		for (const auto &e : s_keymap)
++		{
++			if (e.linux_code < KEY_STATE_COUNT)
++			{
++				dev.add_item(e.name, e.token, e.mame_id,
++				             key_get_state,
++				             &s_key_states[e.linux_code]);
++			}
++		}
++	}
++
++	virtual void poll_if_necessary(bool /*relative_reset*/) override
++	{
++		if (m_ev_fd < 0)
++			return;
++
++		struct input_event ev;
++		while (true)
++		{
++			ssize_t n = read(m_ev_fd, &ev, sizeof(ev));
++			if (n < static_cast<ssize_t>(sizeof(ev)))
++				break;
++
++			if (ev.type != EV_KEY)
++				continue;
++			if (ev.code >= KEY_STATE_COUNT)
++				continue;
++
++			// value: 1=press, 0=release, 2=autorepeat
++			s_key_states[ev.code] = (ev.value != 0) ? 0x80 : 0;
++		}
++	}
++
++private:
++	int               m_ev_fd;
++	osd::input_manager *m_manager;
++};
++
++} // anonymous namespace
++
++} // namespace osd
++
++
++MODULE_DEFINITION(KEYBOARDINPUT_LEANDROS, osd::keyboard_leandros)
+diff --git a/src/osd/leandros/leandros_main.cpp b/src/osd/leandros/leandros_main.cpp
+new file mode 100644
+index 00000000000..9155d6a1cdb
+--- /dev/null
++++ b/src/osd/leandros/leandros_main.cpp
+@@ -0,0 +1,36 @@
++// license:BSD-3-Clause
++// copyright-holders:LeandrOS contributors
++//============================================================
++//
++//  leandros_main.cpp - LeandrOS MAME entry point
++//
++//============================================================
++
++#include "leandros_osd.h"
++
++#include "modules/lib/osdlib.h"
++
++#include "emu.h"
++#include "emuopts.h"
++#include "main.h"
++
++#include <cstdio>
++
++
++int main(int argc, char **argv)
++{
++	std::vector<std::string> args = osd_get_command_line(argc, argv);
++
++	setvbuf(stdout, nullptr, _IONBF, 0);
++	setvbuf(stderr, nullptr, _IONBF, 0);
++
++	int res = 0;
++	{
++		leandros_options options;
++		leandros_osd_interface osd(options);
++		osd.register_options();
++		res = emulator_info::start_frontend(options, osd, args);
++	}
++
++	return res;
++}
+diff --git a/src/osd/leandros/leandros_monitor.cpp b/src/osd/leandros/leandros_monitor.cpp
+new file mode 100644
+index 00000000000..edcd4b68fb6
+--- /dev/null
++++ b/src/osd/leandros/leandros_monitor.cpp
+@@ -0,0 +1,122 @@
++// license:BSD-3-Clause
++// copyright-holders:LeandrOS contributors
++//============================================================
++//
++//  leandros_monitor.cpp - LeandrOS monitor/display enumeration
++//
++//  Queries the DRM subsystem for the current display resolution.
++//
++//============================================================
++
++#include "modules/monitor/monitor_module.h"
++#include "modules/osdmodule.h"
++#include "modules/osdhelper.h"
++
++#include <fcntl.h>
++#include <unistd.h>
++#include <sys/ioctl.h>
++#include <cstdint>
++#include <cstring>
++#include <memory>
++#include <vector>
++
++
++namespace osd {
++
++namespace {
++
++// DRM ioctl numbers (match kernel driver)
++static constexpr unsigned long DRM_IOCTL_GET_MODE = 0x1003;
++
++static void drm_query_mode(uint32_t &w, uint32_t &h)
++{
++	w = 1024;
++	h = 768;
++
++	int fd = open("/dev/dri/card0", O_RDWR, 0);
++	if (fd < 0)
++		return;
++
++	uint32_t mode[3] = {};
++	if (ioctl(fd, DRM_IOCTL_GET_MODE, reinterpret_cast<unsigned long>(mode)) == 0)
++	{
++		if (mode[0] > 0 && mode[1] > 0)
++		{
++			w = mode[0];
++			h = mode[1];
++		}
++	}
++	close(fd);
++}
++
++
++class leandros_monitor_info : public osd_monitor_info
++{
++public:
++	leandros_monitor_info(monitor_module &module, uint64_t handle, uint32_t w, uint32_t h)
++		: osd_monitor_info(module, handle, "LeandrOS DRM Display", float(w) / float(h))
++	{
++		m_pos_size = osd_rect(0, 0, w, h);
++		m_usuable_pos_size = m_pos_size;
++		m_is_primary = true;
++	}
++
++	virtual void refresh() override
++	{
++		uint32_t w, h;
++		drm_query_mode(w, h);
++		m_pos_size = osd_rect(0, 0, w, h);
++		m_usuable_pos_size = m_pos_size;
++	}
++};
++
++
++class monitor_leandros : public monitor_module
++{
++public:
++	monitor_leandros() : monitor_module(OSD_MONITOR_PROVIDER, "leandros") {}
++
++	virtual int init(osd_interface &osd, const osd_options &options) override
++	{
++		uint32_t w, h;
++		drm_query_mode(w, h);
++		auto mon = std::make_shared<leandros_monitor_info>(*this, 1, w, h);
++		list().emplace_back(std::move(mon));
++		return 0;
++	}
++
++	virtual void exit() override
++	{
++		list().clear();
++	}
++
++	virtual std::shared_ptr<osd_monitor_info> monitor_from_handle(uint64_t handle) override
++	{
++		for (auto &m : list())
++			if (m->oshandle() == handle)
++				return m;
++		return list().empty() ? nullptr : list().front();
++	}
++
++	virtual std::shared_ptr<osd_monitor_info> monitor_from_rect(const osd_rect &rect) override
++	{
++		return list().empty() ? nullptr : list().front();
++	}
++
++	virtual std::shared_ptr<osd_monitor_info> monitor_from_window(const osd_window &window) override
++	{
++		return list().empty() ? nullptr : list().front();
++	}
++
++	virtual std::shared_ptr<osd_monitor_info> pick_monitor(osd_options &options, int index) override
++	{
++		return list().empty() ? nullptr : list().front();
++	}
++};
++
++} // anonymous namespace
++
++} // namespace osd
++
++
++MODULE_DEFINITION(MONITOR_LEANDROS, osd::monitor_leandros)
+diff --git a/src/osd/leandros/leandros_opts.cpp b/src/osd/leandros/leandros_opts.cpp
+new file mode 100644
+index 00000000000..440364b9538
+--- /dev/null
++++ b/src/osd/leandros/leandros_opts.cpp
+@@ -0,0 +1,25 @@
++// license:BSD-3-Clause
++// copyright-holders:LeandrOS contributors
++#include "leandros_opts.h"
++
++namespace {
++
++const options_entry leandros_option_entries[] = {
++	{ nullptr, nullptr, core_options::option_type::HEADER, "LEANDROS-SPECIFIC OPTIONS" },
++	{ nullptr }
++};
++
++} // anonymous namespace
++
++leandros_options::leandros_options()
++	: osd_options()
++{
++	add_entries(leandros_option_entries);
++
++	// Override defaults to sensible values for LeandrOS
++	set_default_value(OSDOPTION_VIDEO,    "leandros");
++	set_default_value(OSDOPTION_SOUND,    "leandros");
++	set_default_value(OSDOPTION_NUMSCREENS, "1");
++	set_default_value("monitorprovider",  "leandros");
++	set_default_value("keyboardprovider", "leandros");
++}
+diff --git a/src/osd/leandros/leandros_opts.h b/src/osd/leandros/leandros_opts.h
+new file mode 100644
+index 00000000000..9155302f3cb
+--- /dev/null
++++ b/src/osd/leandros/leandros_opts.h
+@@ -0,0 +1,17 @@
++// license:BSD-3-Clause
++// copyright-holders:LeandrOS contributors
++#ifndef MAME_OSD_LEANDROS_LEANDROSOPTS_H
++#define MAME_OSD_LEANDROS_LEANDROSOPTS_H
++
++#pragma once
++
++#include "modules/lib/osdobj_common.h"
++
++
++class leandros_options : public osd_options
++{
++public:
++	leandros_options();
++};
++
++#endif // MAME_OSD_LEANDROS_LEANDROSOPTS_H
+diff --git a/src/osd/leandros/leandros_osd.cpp b/src/osd/leandros/leandros_osd.cpp
+new file mode 100644
+index 00000000000..4db0b5d9dc8
+--- /dev/null
++++ b/src/osd/leandros/leandros_osd.cpp
+@@ -0,0 +1,180 @@
++// license:BSD-3-Clause
++// copyright-holders:LeandrOS contributors
++//============================================================
++//
++//  leandros_osd.cpp - LeandrOS OSD main interface
++//
++//============================================================
++
++#include "leandros_osd.h"
++#include "leandros_window.h"
++#include "modules/render/render_module.h"
++#include "modules/monitor/monitor_module.h"
++#include "modules/osdwindow.h"
++
++#include "emu.h"
++#include "main.h"
++#include "uiinput.h"
++
++#include <cstring>
++#include <cstdio>
++
++
++//============================================================
++//  Globals
++//============================================================
++
++int osd_leandros_num_processors = 0;
++osd_video_config video_config;
++
++
++//============================================================
++//  Free-standing OSD functions
++//============================================================
++
++void osd_setup_osd_specific_emu_options(emu_options &opts)
++{
++	// No LeandrOS-specific emu options to set up
++}
++
++void osd_set_aggressive_input_focus(bool aggressive_focus)
++{
++	// No window manager on LeandrOS — no-op
++}
++
++
++//============================================================
++//  leandros_osd_interface
++//============================================================
++
++leandros_osd_interface::leandros_osd_interface(leandros_options &options)
++	: osd_common_t(options)
++	, m_options(options)
++{
++}
++
++leandros_osd_interface::~leandros_osd_interface()
++{
++}
++
++
++void leandros_osd_interface::init(running_machine &machine)
++{
++	osd_common_t::init(machine);
++
++	const char *stemp = options().numprocessors();
++	osd_leandros_num_processors = 0;
++	if (strcmp(stemp, "auto") != 0)
++	{
++		osd_leandros_num_processors = atoi(stemp);
++		if (osd_leandros_num_processors < 1)
++			osd_leandros_num_processors = 0;
++	}
++
++	osd_common_t::init_subsystems();
++
++	if (options().oslog())
++	{
++		using namespace std::placeholders;
++		machine.add_logerror_callback(
++			[](const char *msg) { fputs(msg, stderr); });
++	}
++
++	osd_printf_verbose("LeandrOS OSD: initialized\n");
++}
++
++void leandros_osd_interface::update(bool skip_redraw)
++{
++	osd_common_t::update(skip_redraw);
++
++	if (!skip_redraw)
++	{
++		for (auto const &window : osd_common_t::window_list())
++			window->update();
++	}
++
++	if ((machine().debug_flags & DEBUG_FLAG_OSD_ENABLED) != 0)
++		debugger_update();
++}
++
++void leandros_osd_interface::input_update(bool relative_reset)
++{
++	poll_input_modules(relative_reset);
++}
++
++void leandros_osd_interface::check_osd_inputs()
++{
++	// No OSD-specific hotkeys needed for LeandrOS (no window manager)
++}
++
++void leandros_osd_interface::customize_input_type_list(std::vector<input_type_entry> &typelist)
++{
++	// No customizations needed
++}
++
++
++//============================================================
++//  Video subsystem
++//============================================================
++
++bool leandros_osd_interface::video_init()
++{
++	if (!window_init())
++		return false;
++
++	osd_window_config conf;
++	conf.width  = 0;
++	conf.height = 0;
++	conf.depth  = 32;
++	conf.refresh = 60;
++
++	auto win = std::make_unique<leandros_window_info>(
++		machine(), *m_render, 0,
++		m_monitor_module->pick_monitor(reinterpret_cast<osd_options &>(options()), 0),
++		&conf);
++
++	if (win->window_init())
++		return false;
++
++	s_window_list.emplace_back(std::move(win));
++	return true;
++}
++
++bool leandros_osd_interface::window_init()
++{
++	return true;
++}
++
++void leandros_osd_interface::video_exit()
++{
++	window_exit();
++}
++
++void leandros_osd_interface::window_exit()
++{
++	for (auto &window : s_window_list)
++		window->complete_destroy();
++	s_window_list.clear();
++}
++
++
++//============================================================
++//  Event processing
++//============================================================
++
++void leandros_osd_interface::process_events()
++{
++	// Input events are polled by the input module in input_update().
++}
++
++
++//============================================================
++//  Exit
++//============================================================
++
++void leandros_osd_interface::osd_exit()
++{
++	osd_common_t::osd_exit();
++}
++
++
+diff --git a/src/osd/leandros/leandros_osd.h b/src/osd/leandros/leandros_osd.h
+new file mode 100644
+index 00000000000..e9ae07801e1
+--- /dev/null
++++ b/src/osd/leandros/leandros_osd.h
+@@ -0,0 +1,47 @@
++// license:BSD-3-Clause
++// copyright-holders:LeandrOS contributors
++#ifndef MAME_OSD_LEANDROS_LEANDROSOSD_H
++#define MAME_OSD_LEANDROS_LEANDROSOSD_H
++
++#pragma once
++
++#include "leandros_opts.h"
++
++#include "modules/lib/osdobj_common.h"
++#include "modules/osdmodule.h"
++
++
++extern int osd_leandros_num_processors;
++
++class leandros_osd_interface : public osd_common_t
++{
++public:
++	explicit leandros_osd_interface(leandros_options &options);
++	virtual ~leandros_osd_interface();
++
++	// osd_interface overrides
++	virtual void init(running_machine &machine) override;
++	virtual void update(bool skip_redraw) override;
++	virtual void input_update(bool relative_reset) override;
++	virtual void check_osd_inputs() override;
++	virtual void customize_input_type_list(std::vector<input_type_entry> &typelist) override;
++
++	// video subsystem
++	virtual bool video_init() override;
++	virtual bool window_init() override;
++	virtual void video_exit() override;
++	virtual void window_exit() override;
++
++	// required pure virtual implementations
++	virtual void process_events() override;
++	virtual bool has_focus() const override { return true; }
++
++	virtual leandros_options &options() override { return m_options; }
++
++private:
++	virtual void osd_exit() override;
++
++	leandros_options &m_options;
++};
++
++#endif // MAME_OSD_LEANDROS_LEANDROSOSD_H
+diff --git a/src/osd/leandros/leandros_osdlib.cpp b/src/osd/leandros/leandros_osdlib.cpp
+new file mode 100644
+index 00000000000..968db9a9b71
+--- /dev/null
++++ b/src/osd/leandros/leandros_osdlib.cpp
+@@ -0,0 +1,217 @@
++// license:BSD-3-Clause
++// copyright-holders:LeandrOS contributors
++//============================================================
++//
++//  leandros_osdlib.cpp - POSIX OS utilities for LeandrOS
++//
++//  Implements the osdlib interface using POSIX syscalls available
++//  on LeandrOS (clock_gettime, nanosleep, environ, etc.).
++//
++//============================================================
++
++#include "osdcore.h"
++#include "modules/lib/osdlib.h"
++
++#include <cstdlib>
++#include <cstring>
++#include <cstdio>
++#include <csignal>
++#include <ctime>
++#include <unistd.h>
++#include <dlfcn.h>
++#include <sys/mman.h>
++#include <unistd.h>
++
++#include <memory>
++#include <string>
++#include <string_view>
++#include <system_error>
++#include <vector>
++
++
++//============================================================
++//  osd_getenv / osd_setenv
++//============================================================
++
++const char *osd_getenv(const char *name)
++{
++	return getenv(name);
++}
++
++int osd_setenv(const char *name, const char *value, int overwrite)
++{
++	return setenv(name, value, overwrite);
++}
++
++
++//============================================================
++//  osd_process_kill
++//============================================================
++
++void osd_process_kill()
++{
++	kill(getpid(), SIGKILL);
++}
++
++
++//============================================================
++//  osd_alloc_executable / osd_free_executable
++//============================================================
++
++void *osd_alloc_executable(size_t size)
++{
++	void *ptr = mmap(nullptr, size,
++	                 PROT_READ | PROT_WRITE | PROT_EXEC,
++	                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++	return (ptr == MAP_FAILED) ? nullptr : ptr;
++}
++
++void osd_free_executable(void *ptr, size_t size)
++{
++	munmap(ptr, size);
++}
++
++
++//============================================================
++//  osd_break_into_debugger
++//============================================================
++
++void osd_break_into_debugger(const char *message)
++{
++	fputs(message, stderr);
++	fputc('\n', stderr);
++	// No debugger available on LeandrOS — just break into the process
++	raise(SIGTRAP);
++}
++
++
++//============================================================
++//  osd_get_clipboard_text / osd_set_clipboard_text
++//============================================================
++
++std::string osd_get_clipboard_text() noexcept
++{
++	return std::string();
++}
++
++std::error_condition osd_set_clipboard_text(std::string_view text) noexcept
++{
++	return std::error_condition();
++}
++
++
++//============================================================
++//  osd_getpid
++//============================================================
++
++int osd_getpid() noexcept
++{
++	return getpid();
++}
++
++
++//============================================================
++//  osd namespace — virtual memory, instruction cache, dynamic modules
++//============================================================
++
++namespace osd {
++
++bool invalidate_instruction_cache(void const *start, std::size_t size) noexcept
++{
++	char const *const begin = reinterpret_cast<char const *>(start);
++	char const *const end   = begin + size;
++	__builtin___clear_cache(const_cast<char *>(begin), const_cast<char *>(end));
++	return true;
++}
++
++void *virtual_memory_allocation::do_alloc(
++	std::initializer_list<std::size_t> blocks,
++	unsigned intent,
++	std::size_t &size,
++	std::size_t &page_size) noexcept
++{
++	long const p = sysconf(_SC_PAGE_SIZE);
++	if (p <= 0)
++		return nullptr;
++	std::size_t s = 0;
++	for (std::size_t b : blocks)
++		s += (b + p - 1) / p;
++	s *= p;
++	if (!s)
++		return nullptr;
++	void *const result = mmap(nullptr, s, PROT_NONE, MAP_ANON | MAP_SHARED, 0, 0);
++	if (result == MAP_FAILED)
++		return nullptr;
++	size      = s;
++	page_size = p;
++	return result;
++}
++
++void virtual_memory_allocation::do_free(void *start, std::size_t size) noexcept
++{
++	munmap(reinterpret_cast<char *>(start), size);
++}
++
++bool virtual_memory_allocation::do_set_access(void *start, std::size_t size, unsigned access) noexcept
++{
++	int prot = (access == NONE) ? PROT_NONE : 0;
++	if (access & READ)    prot |= PROT_READ;
++	if (access & WRITE)   prot |= PROT_WRITE;
++	if (access & EXECUTE) prot |= PROT_EXEC;
++	return mprotect(reinterpret_cast<char *>(start), size, prot) == 0;
++}
++
++
++namespace {
++
++class dynamic_module_posix_impl : public dynamic_module
++{
++public:
++	explicit dynamic_module_posix_impl(std::vector<std::string> &&libraries)
++		: m_libraries(std::move(libraries))
++	{}
++
++	~dynamic_module_posix_impl() override
++	{
++		if (m_module)
++			dlclose(m_module);
++	}
++
++protected:
++	generic_fptr_t get_symbol_address(char const *symbol) override
++	{
++		if (m_module)
++			return reinterpret_cast<generic_fptr_t>(dlsym(m_module, symbol));
++
++		for (auto const &lib : m_libraries)
++		{
++			void *const mod = dlopen(lib.c_str(), RTLD_LAZY);
++			if (mod)
++			{
++				generic_fptr_t const fn = reinterpret_cast<generic_fptr_t>(dlsym(mod, symbol));
++				if (fn)
++				{
++					m_module = mod;
++					return fn;
++				}
++				dlclose(mod);
++			}
++		}
++		return nullptr;
++	}
++
++private:
++	std::vector<std::string> m_libraries;
++	void *m_module = nullptr;
++};
++
++} // anonymous namespace
++
++dynamic_module::ptr dynamic_module::open(std::vector<std::string> &&names)
++{
++	return std::make_unique<dynamic_module_posix_impl>(std::move(names));
++}
++
++} // namespace osd
++
++
+diff --git a/src/osd/leandros/leandros_render.cpp b/src/osd/leandros/leandros_render.cpp
+new file mode 100644
+index 00000000000..ed3067d693f
+--- /dev/null
++++ b/src/osd/leandros/leandros_render.cpp
+@@ -0,0 +1,298 @@
++// license:BSD-3-Clause
++// copyright-holders:LeandrOS contributors
++//============================================================
++//
++//  leandros_render.cpp - LeandrOS DRM software renderer
++//
++//  Uses MAME's built-in software rasterizer (rendersw.hxx) to draw
++//  primitives into a staging buffer, then blits to the DRM framebuffer.
++//  Hardware scaling is handled by DRM_IOCTL_FLIP_PAGE (source width/height
++//  args are the MAME internal resolution; DRM scales to display resolution).
++//
++//============================================================
++
++#include "render_module.h"
++#include "leandros_window.h"
++
++#include "modules/osdmodule.h"
++#include "modules/osdwindow.h"
++
++#include "render.h"
++#include "rendersw.hxx"
++
++#include <fcntl.h>
++#include <unistd.h>
++#include <sys/ioctl.h>
++#include <sys/mman.h>
++#include <cstdint>
++#include <cstring>
++#include <cstdlib>
++#include <cstdio>
++#include <memory>
++
++
++namespace osd {
++
++namespace {
++
++//============================================================
++//  DRM constants (must match kernel driver)
++//============================================================
++
++static constexpr unsigned long DRM_IOCTL_CREATE_FB  = 0x1002;
++static constexpr unsigned long DRM_IOCTL_GET_MODE   = 0x1003;
++static constexpr unsigned long DRM_IOCTL_FLIP_PAGE  = 0x1004;
++static constexpr unsigned long DRM_IOCTL_GET_CAPS   = 0x1006;
++static constexpr uint32_t      DRM_CAP_ASYNC_FLIP   = 0x7;
++static constexpr uint32_t      DRM_FORMAT_XRGB8888  = 0x34325258;
++
++// Framebuffer descriptor
++struct drm_fb
++{
++	uint32_t  id;
++	uint32_t  w, h;
++	uint32_t  pitch;
++	void     *pixels;      // mapped or nullptr
++	uint32_t  mmap_offset;
++};
++
++static bool drm_create_fb(int fd, drm_fb &fb, uint32_t w, uint32_t h)
++{
++	uint32_t data[6] = { w, h, DRM_FORMAT_XRGB8888, 0, 0, 0 };
++	if (ioctl(fd, DRM_IOCTL_CREATE_FB, reinterpret_cast<unsigned long>(data)) != 0)
++		return false;
++
++	fb.id          = data[3];
++	fb.pixels      = reinterpret_cast<void *>(static_cast<uintptr_t>(data[4]));
++	fb.mmap_offset = data[5];
++	fb.w = w; fb.h = h;
++	fb.pitch = w * 4;
++
++	if (!fb.pixels)
++	{
++		// Try mmap for direct framebuffer access
++		void *mapped = mmap(nullptr, w * h * 4,
++		                    PROT_READ | PROT_WRITE, MAP_SHARED,
++		                    fd, static_cast<off_t>(fb.mmap_offset));
++		if (mapped != MAP_FAILED)
++			fb.pixels = mapped;
++	}
++	return true;
++}
++
++
++//============================================================
++//  renderer_leandros
++//============================================================
++
++class renderer_leandros : public osd_renderer
++{
++public:
++	explicit renderer_leandros(osd_window &window)
++		: osd_renderer(window)
++		, m_front{}
++		, m_back{}
++		, m_staging_buf(nullptr)
++		, m_staging_w(0)
++		, m_staging_h(0)
++		, m_double_buf(false)
++	{
++	}
++
++	virtual ~renderer_leandros()
++	{
++		free(m_staging_buf);
++	}
++
++	virtual int create() override;
++	virtual render_primitive_list *get_primitives() override;
++	virtual int draw(const int update) override;
++	virtual void save() override {}
++	virtual void record() override {}
++	virtual void toggle_fsfx() override {}
++
++private:
++	drm_fb   m_front, m_back;
++	uint32_t *m_staging_buf;
++	uint32_t  m_staging_w, m_staging_h;
++	bool      m_double_buf;
++
++	int drm_fd() const
++	{
++		return static_cast<leandros_window_info &>(window()).drm_fd();
++	}
++
++	void flip_page();
++};
++
++
++int renderer_leandros::create()
++{
++	int fd = drm_fd();
++	if (fd < 0)
++		return 0; // headless — still usable
++
++	auto &lwin = static_cast<leandros_window_info &>(window());
++	uint32_t dw = lwin.display_width();
++	uint32_t dh = lwin.display_height();
++
++	if (!drm_create_fb(fd, m_front, dw, dh))
++	{
++		osd_printf_warning("renderer_leandros: could not create DRM framebuffer\n");
++		return 0;
++	}
++
++	// Check double-buffering capability
++	uint32_t caps[2] = { DRM_CAP_ASYNC_FLIP, 0 };
++	if (ioctl(fd, DRM_IOCTL_GET_CAPS, reinterpret_cast<unsigned long>(caps)) == 0 && caps[1])
++	{
++		if (drm_create_fb(fd, m_back, dw, dh))
++			m_double_buf = true;
++	}
++
++	osd_printf_verbose("renderer_leandros: %ux%u DRM FB%s\n",
++		dw, dh, m_double_buf ? " (double-buffered)" : "");
++	return 0;
++}
++
++
++render_primitive_list *renderer_leandros::get_primitives()
++{
++	osd_dim dim = window().get_size();
++	if (dim.width() <= 0 || dim.height() <= 0)
++		return nullptr;
++
++	window().target()->set_bounds(dim.width(), dim.height(), window().pixel_aspect());
++	return &window().target()->get_primitives();
++}
++
++
++int renderer_leandros::draw(const int /*update*/)
++{
++	render_primitive_list *primlist = window().m_primlist;
++	if (!primlist)
++		return 0;
++
++	auto &lwin = static_cast<leandros_window_info &>(window());
++	int fd = lwin.drm_fd();
++
++	// Determine the MAME render resolution from the target bounds
++	uint32_t mw = static_cast<uint32_t>(window().target()->width());
++	uint32_t mh = static_cast<uint32_t>(window().target()->height());
++	if (mw == 0) mw = lwin.display_width();
++	if (mh == 0) mh = lwin.display_height();
++
++	// (Re-)allocate staging buffer if needed
++	if (mw != m_staging_w || mh != m_staging_h)
++	{
++		free(m_staging_buf);
++		m_staging_buf = static_cast<uint32_t *>(malloc(mw * mh * sizeof(uint32_t)));
++		m_staging_w = mw;
++		m_staging_h = mh;
++	}
++
++	if (!m_staging_buf)
++		return 0;
++
++	// Clear staging buffer then software-render primitives (XRGB8888 format)
++	memset(m_staging_buf, 0, mw * mh * sizeof(uint32_t));
++	primlist->acquire_lock();
++	software_renderer<uint32_t, 0, 0, 0, 16, 8, 0>::draw_primitives(
++		*primlist, m_staging_buf, mw, mh, mw);
++	primlist->release_lock();
++
++	// Copy staging buffer to DRM framebuffer
++	drm_fb &target_fb = m_double_buf ? m_back : m_front;
++	uint32_t dw = lwin.display_width();
++	uint32_t dh = lwin.display_height();
++
++	if (fd >= 0 && target_fb.pixels)
++	{
++		// Direct memory path: copy staging to mapped framebuffer
++		if (mw == dw && mh == dh)
++		{
++			memcpy(target_fb.pixels, m_staging_buf, dw * dh * 4);
++		}
++		else
++		{
++			// Nearest-neighbour scale into FB
++			uint32_t x_ratio = (mw << 16) / dw;
++			uint32_t y_ratio = (mh << 16) / dh;
++			uint32_t *dst = static_cast<uint32_t *>(target_fb.pixels);
++			for (uint32_t y = 0; y < dh; y++)
++			{
++				uint32_t sy = (y * y_ratio) >> 16;
++				if (sy >= mh) sy = mh - 1;
++				const uint32_t *src_row = m_staging_buf + sy * mw;
++				for (uint32_t x = 0; x < dw; x++)
++				{
++					uint32_t sx = (x * x_ratio) >> 16;
++					if (sx >= mw) sx = mw - 1;
++					dst[y * dw + x] = src_row[sx];
++				}
++			}
++		}
++	}
++	else if (fd >= 0)
++	{
++		// File-write fallback: write staging buffer; DRM hardware scales
++		lseek(fd, 0, SEEK_SET);
++		write(fd, m_staging_buf, mw * mh * 4);
++	}
++
++	flip_page();
++	return 0;
++}
++
++void renderer_leandros::flip_page()
++{
++	int fd = drm_fd();
++	if (fd < 0) return;
++
++	auto &lwin = static_cast<leandros_window_info &>(window());
++	drm_fb &active = m_double_buf ? m_back : m_front;
++
++	uint32_t flip[4] = {
++		active.id,              // framebuffer ID
++		0,                      // flags (async flip)
++		m_staging_w,            // source width  (MAME resolution)
++		m_staging_h,            // source height (MAME resolution)
++	};
++	ioctl(fd, DRM_IOCTL_FLIP_PAGE, reinterpret_cast<unsigned long>(flip));
++
++	if (m_double_buf)
++		std::swap(m_front, m_back);
++}
++
++
++//============================================================
++//  video_leandros — render_module that creates renderer_leandros
++//============================================================
++
++class video_leandros : public osd_module, public render_module
++{
++public:
++	video_leandros() : osd_module(OSD_RENDERER_PROVIDER, "leandros") {}
++
++	virtual int init(osd_interface &/*osd*/, osd_options const &/*options*/) override
++	{
++		return 0;
++	}
++
++	virtual void exit() override {}
++
++	virtual std::unique_ptr<osd_renderer> create(osd_window &window) override
++	{
++		return std::make_unique<renderer_leandros>(window);
++	}
++
++protected:
++	virtual unsigned flags() const override { return 0; }
++};
++
++} // anonymous namespace
++
++} // namespace osd
++
++
++MODULE_DEFINITION(RENDERER_LEANDROS, osd::video_leandros)
+diff --git a/src/osd/leandros/leandros_sound.cpp b/src/osd/leandros/leandros_sound.cpp
+new file mode 100644
+index 00000000000..576ab5fd49f
+--- /dev/null
++++ b/src/osd/leandros/leandros_sound.cpp
+@@ -0,0 +1,229 @@
++// license:BSD-3-Clause
++// copyright-holders:LeandrOS contributors
++//============================================================
++//
++//  leandros_sound.cpp - LeandrOS audio output via IPC
++//
++//  Sends PCM samples (S16 stereo 44.1 kHz) to the kernel audio
++//  server using the LeandrOS IPC protocol:
++//    tag 0x100 — set parameters (freq, channels)
++//    tag 0x200 — send PCM chunk (up to 438 bytes per message)
++//
++//  The audio server port is obtained from the auxiliary vector
++//  entry AT_LEANDROS_AUDIO_PORT (258), embedded by the kernel
++//  in the process's auxv at execve time.
++//
++//============================================================
++
++#include "modules/sound/sound_module.h"
++#include "modules/osdmodule.h"
++#include "interface/audio.h"
++#include "osdcore.h"
++
++#include <cstdint>
++#include <cstring>
++#include <cstdio>
++#include <string>
++#include <vector>
++#include <fcntl.h>
++#include <unistd.h>
++
++
++namespace osd {
++
++namespace {
++
++//============================================================
++//  LeandrOS IPC primitives
++//============================================================
++
++static constexpr uint64_t AT_LEANDROS_AUDIO_PORT = 258;
++static constexpr long     SYS_IPC_CALL           = 513;
++
++// Mirror of ipc::Message (repr(C)) from the LeandrOS kernel.
++// The Rust struct has repr(C) with natural alignment, giving 4 bytes of
++// padding between data[440] and has_cap (to align to 8 bytes).
++struct LeandrosMessage
++{
++	uint64_t tag;           // offset  0
++	uint32_t reply_port;    // offset  8
++	uint8_t  data[440];     // offset 12
++	// 4 bytes implicit alignment padding
++	uint64_t has_cap;       // offset 456
++	uint64_t cap;           // offset 464
++};                          // sizeof = 472
++
++#if defined(__x86_64__)
++static long __ipc_call(uint32_t port, LeandrosMessage *msg)
++{
++	long ret;
++	register long r10 asm("r10") = 0;
++	asm volatile("syscall"
++	             : "=a"(ret)
++	             : "0"(SYS_IPC_CALL), "D"((long)port), "S"((long)msg), "d"(0L), "r"(r10)
++	             : "rcx", "r11", "memory");
++	return ret;
++}
++#elif defined(__aarch64__)
++static long __ipc_call(uint32_t port, LeandrosMessage *msg)
++{
++	register long x8 asm("x8") = SYS_IPC_CALL;
++	register long x0 asm("x0") = (long)port;
++	register long x1 asm("x1") = (long)msg;
++	register long ret asm("x0");
++	asm volatile("svc #0" : "=r"(ret) : "r"(x8), "r"(x0), "r"(x1) : "memory");
++	return ret;
++}
++#else
++static long __ipc_call(uint32_t /*port*/, LeandrosMessage * /*msg*/) { return -1; }
++#endif
++
++static uint32_t read_audio_port_from_auxv()
++{
++	// Read from /proc/self/auxv (relibc provides this via VFS)
++	int fd = open("/proc/self/auxv", O_RDONLY, 0);
++	if (fd < 0)
++		return 0xFFFFFFFFu;
++
++	uint64_t pair[2];
++	while (read(fd, pair, 16) == 16)
++	{
++		if (pair[0] == AT_LEANDROS_AUDIO_PORT)
++		{
++			close(fd);
++			return static_cast<uint32_t>(pair[1]);
++		}
++		if (pair[0] == 0) // AT_NULL
++			break;
++	}
++	close(fd);
++	return 0xFFFFFFFFu;
++}
++
++static void audio_set_params(uint32_t port, uint32_t freq, uint8_t channels)
++{
++	LeandrosMessage msg{};
++	msg.tag        = 0x100;
++	msg.reply_port = 0xFFFFFFFFu;
++	uint32_t f = freq;
++	memcpy(&msg.data[0], &f, 4);
++	msg.data[4] = channels;
++	__ipc_call(port, &msg);
++}
++
++static void audio_send_pcm(uint32_t port, const int16_t *buf, int n_int16)
++{
++	// Each IPC message carries up to 438 bytes of PCM payload.
++	const uint8_t *src = reinterpret_cast<const uint8_t *>(buf);
++	int bytes = n_int16 * static_cast<int>(sizeof(int16_t));
++
++	while (bytes > 0)
++	{
++		int chunk = (bytes > 438) ? 438 : bytes;
++		LeandrosMessage msg{};
++		msg.tag        = 0x200;
++		msg.reply_port = 0xFFFFFFFFu;
++		uint16_t len16 = static_cast<uint16_t>(chunk);
++		memcpy(&msg.data[0], &len16, 2);
++		memcpy(&msg.data[2], src, chunk);
++		__ipc_call(port, &msg);
++		src   += chunk;
++		bytes -= chunk;
++	}
++}
++
++
++//============================================================
++//  sound_leandros
++//============================================================
++
++class sound_leandros : public osd_module, public sound_module
++{
++public:
++	sound_leandros()
++		: osd_module(OSD_SOUND_PROVIDER, "leandros")
++		, m_port(0xFFFFFFFFu)
++		, m_generation(1)
++		, m_next_stream_id(1)
++	{
++	}
++
++	virtual ~sound_leandros() {}
++
++	virtual int init(osd_interface &/*osd*/, const osd_options &/*options*/) override
++	{
++		m_port = read_audio_port_from_auxv();
++		if (m_port == 0xFFFFFFFFu)
++		{
++			osd_printf_warning("leandros_sound: audio server not found — silent mode\n");
++		}
++		else
++		{
++			audio_set_params(m_port, 44100, 2);
++			osd_printf_verbose("leandros_sound: initialized on IPC port %u\n", m_port);
++		}
++		return 0;
++	}
++
++	virtual void exit() override {}
++
++	// sound_module interface
++
++	virtual uint32_t get_generation() override
++	{
++		return m_generation;
++	}
++
++	virtual audio_info get_information() override
++	{
++		audio_info result;
++		result.m_generation    = m_generation;
++		result.m_default_sink  = 1;
++		result.m_default_source = 0;
++
++		if (m_port != 0xFFFFFFFFu)
++		{
++			audio_info::node_info node;
++			node.m_name         = "leandros-audio";
++			node.m_display_name = "LeandrOS Audio";
++			node.m_id           = 1;
++			node.m_rate         = { 44100, 8000, 48000 };
++			node.m_sinks        = 2; // stereo
++			node.m_sources      = 0;
++			node.m_port_names   = { "FL", "FR" };
++			node.m_port_positions = {
++				channel_position::FL(),
++				channel_position::FR(),
++			};
++			result.m_nodes.emplace_back(std::move(node));
++		}
++		return result;
++	}
++
++	virtual uint32_t stream_sink_open(uint32_t /*node*/, std::string /*name*/, uint32_t /*rate*/) override
++	{
++		return m_next_stream_id++;
++	}
++
++	virtual void stream_close(uint32_t /*id*/) override {}
++
++	virtual void stream_sink_update(uint32_t /*id*/, const int16_t *buffer, int samples_this_frame) override
++	{
++		if (m_port == 0xFFFFFFFFu || !buffer || samples_this_frame <= 0)
++			return;
++		// buffer is interleaved stereo S16; samples_this_frame is per-channel sample count
++		audio_send_pcm(m_port, buffer, samples_this_frame * 2);
++	}
++
++private:
++	uint32_t m_port;
++	uint32_t m_generation;
++	uint32_t m_next_stream_id;
++};
++
++} // anonymous namespace
++
++} // namespace osd
++
++
++MODULE_DEFINITION(SOUND_LEANDROS, osd::sound_leandros)
+diff --git a/src/osd/leandros/leandros_window.cpp b/src/osd/leandros/leandros_window.cpp
+new file mode 100644
+index 00000000000..bcd331bd519
+--- /dev/null
++++ b/src/osd/leandros/leandros_window.cpp
+@@ -0,0 +1,119 @@
++// license:BSD-3-Clause
++// copyright-holders:LeandrOS contributors
++//============================================================
++//
++//  leandros_window.cpp - LeandrOS window/display management
++//
++//  Wraps the DRM subsystem to act as MAME's "window".
++//
++//============================================================
++
++#include "leandros_window.h"
++
++#include "render.h"
++#include "emucore.h"
++#include "osdcore.h"
++
++#include <fcntl.h>
++#include <unistd.h>
++#include <sys/ioctl.h>
++#include <sys/mman.h>
++#include <cstdio>
++#include <cstring>
++
++
++//============================================================
++//  DRM ioctl constants
++//============================================================
++
++static constexpr unsigned long DRM_IOCTL_SET_MODE  = 0x1001;
++static constexpr unsigned long DRM_IOCTL_CREATE_FB  = 0x1002;
++static constexpr unsigned long DRM_IOCTL_GET_MODE   = 0x1003;
++static constexpr unsigned long DRM_IOCTL_FLIP_PAGE  = 0x1004;
++static constexpr unsigned long DRM_IOCTL_GET_CAPS   = 0x1006;
++static constexpr uint32_t      DRM_CAP_ASYNC_FLIP   = 0x7;
++static constexpr uint32_t      DRM_FORMAT_XRGB8888  = 0x34325258;
++
++
++//============================================================
++//  leandros_window_info
++//============================================================
++
++leandros_window_info::leandros_window_info(
++		running_machine &machine,
++		render_module &renderprovider,
++		int index,
++		const std::shared_ptr<osd_monitor_info> &monitor,
++		const osd_window_config *config)
++	: osd_window_t<void *>(machine, renderprovider, index, monitor, *config)
++	, m_drm_fd(-1)
++	, m_display_w(1024)
++	, m_display_h(768)
++{
++}
++
++leandros_window_info::~leandros_window_info()
++{
++	if (m_drm_fd >= 0)
++		close(m_drm_fd);
++}
++
++bool leandros_window_info::window_init()
++{
++	m_drm_fd = open("/dev/dri/card0", O_RDWR, 0);
++	if (m_drm_fd < 0)
++	{
++		osd_printf_warning("leandros_window: DRM device not available, running headless\n");
++		m_display_w = 1024;
++		m_display_h = 768;
++	}
++	else
++	{
++		uint32_t mode[3] = {};
++		if (ioctl(m_drm_fd, DRM_IOCTL_GET_MODE, reinterpret_cast<unsigned long>(mode)) == 0
++			&& mode[0] > 0 && mode[1] > 0)
++		{
++			m_display_w = mode[0];
++			m_display_h = mode[1];
++		}
++		osd_printf_verbose("leandros_window: display %ux%u via DRM\n", m_display_w, m_display_h);
++	}
++
++	create_target();
++	renderer_create();
++	// renderer_create() only instantiates the renderer object; the DRM
++	// framebuffers are allocated in osd_renderer::create(), which nothing
++	// else calls for this OSD. Without this, draw() has no FB and every
++	// frame write is discarded (screen stays on the boot console).
++	if (has_renderer())
++		renderer().create();
++	return false; // false = success (MAME convention)
++}
++
++osd_dim leandros_window_info::get_size()
++{
++	return osd_dim(m_display_w, m_display_h);
++}
++
++void leandros_window_info::update()
++{
++	if (target() == nullptr)
++		return;
++
++	render_primitive_list *primlist = renderer().get_primitives();
++	if (primlist == nullptr)
++		return;
++
++	m_primlist = primlist;
++	renderer().draw(1);
++}
++
++void leandros_window_info::complete_destroy()
++{
++	renderer_reset();
++	if (m_drm_fd >= 0)
++	{
++		close(m_drm_fd);
++		m_drm_fd = -1;
++	}
++}
+diff --git a/src/osd/leandros/leandros_window.h b/src/osd/leandros/leandros_window.h
+new file mode 100644
+index 00000000000..4285839ec83
+--- /dev/null
++++ b/src/osd/leandros/leandros_window.h
+@@ -0,0 +1,47 @@
++// license:BSD-3-Clause
++// copyright-holders:LeandrOS contributors
++#ifndef MAME_OSD_LEANDROS_LEANDROSWINDOW_H
++#define MAME_OSD_LEANDROS_LEANDROSWINDOW_H
++
++#pragma once
++
++#include "modules/osdwindow.h"
++
++#include <cstdint>
++
++
++// We use void* as the platform handle type to satisfy the osd_window_t<T>
++// template's nullptr semantics. The actual DRM fd is kept in m_drm_fd.
++class leandros_window_info : public osd_window_t<void *>
++{
++public:
++	leandros_window_info(
++		running_machine &machine,
++		render_module &renderprovider,
++		int index,
++		const std::shared_ptr<osd_monitor_info> &monitor,
++		const osd_window_config *config);
++
++	virtual ~leandros_window_info();
++
++	bool window_init();
++
++	virtual osd_dim get_size() override;
++	virtual void capture_pointer() override {}
++	virtual void release_pointer() override {}
++	virtual void show_pointer() override {}
++	virtual void hide_pointer() override {}
++	virtual void update() override;
++	virtual void complete_destroy() override;
++
++	int drm_fd() const { return m_drm_fd; }
++	uint32_t display_width() const { return m_display_w; }
++	uint32_t display_height() const { return m_display_h; }
++
++private:
++	int      m_drm_fd;
++	uint32_t m_display_w;
++	uint32_t m_display_h;
++};
++
++#endif // MAME_OSD_LEANDROS_LEANDROSWINDOW_H
+diff --git a/src/osd/leandros/window.h b/src/osd/leandros/window.h
+new file mode 100644
+index 00000000000..0f3477bfc85
+--- /dev/null
++++ b/src/osd/leandros/window.h
+@@ -0,0 +1,13 @@
++// license:BSD-3-Clause
++// copyright-holders:LeandrOS contributors
++//
++// Stub window.h for the leandros OSD.
++// Satisfies #include "window.h" from bgfx render modules; the bgfx renderer
++// is compiled but not active — the leandros DRM renderer handles display.
++
++#ifndef MAME_OSD_LEANDROS_WINDOW_H
++#define MAME_OSD_LEANDROS_WINDOW_H
++
++#include "modules/osdwindow.h"
++
++#endif // MAME_OSD_LEANDROS_WINDOW_H
+diff --git a/src/osd/modules/lib/osdobj_common.cpp b/src/osd/modules/lib/osdobj_common.cpp
+index 82fabfdc0ba..1eb000c43f5 100644
+--- a/src/osd/modules/lib/osdobj_common.cpp
++++ b/src/osd/modules/lib/osdobj_common.cpp
+@@ -314,6 +314,12 @@ void osd_common_t::register_options()
+ 	REGISTER_MODULE(m_mod_man, OUTPUT_NETWORK);
+ 	REGISTER_MODULE(m_mod_man, OUTPUT_WIN32);
+ 
++#if defined(OSD_LEANDROS)
++	REGISTER_MODULE(m_mod_man, RENDERER_LEANDROS);
++	REGISTER_MODULE(m_mod_man, MONITOR_LEANDROS);
++	REGISTER_MODULE(m_mod_man, SOUND_LEANDROS);
++	REGISTER_MODULE(m_mod_man, KEYBOARDINPUT_LEANDROS);
++#endif
+ 
+ 	// after initialization we know which modules are supported
+ 	update_option(OSD_FONT_PROVIDER, m_mod_man.get_module_names(OSD_FONT_PROVIDER));
