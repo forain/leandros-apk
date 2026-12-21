@@ -107,8 +107,9 @@ def generate(pkg, commit, aport):
     cur = open(C.apkbuild_path(pkg)).read() if os.path.exists(C.apkbuild_path(pkg)) else ""
     new = transform(pkg, atext, commit, aport, "0")
     if cur:
-        same_ver = C.get_var(cur, "pkgver") == C.get_var(new, "pkgver") and \
-            C.get_var(cur, "_alpine_pkgrel") == C.get_var(new, "_alpine_pkgrel")
+        # a new Alpine pkgrel with the same pkgver changes what we provide, so our pkgrel must rise too (a published
+        # name-version is immutable: an unchanged pkgrel would never be rebuilt)
+        same_ver = C.get_var(cur, "pkgver") == C.get_var(new, "pkgver")
         if same_ver:
             old_rel = int(C.get_var(cur, "pkgrel") or "0")
             strip = lambda t: re.sub(r"(?m)^pkgrel=.*$|^# GENERATED.*$", "", t)
