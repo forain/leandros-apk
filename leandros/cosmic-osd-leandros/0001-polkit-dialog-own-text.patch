@@ -10,9 +10,18 @@ index 6e2a2d0..054e5d6 100644
  authenticate = Authenticate
  log-out = Log Out
 diff --git a/src/components/polkit_dialog.rs b/src/components/polkit_dialog.rs
-index a91144f..8e6e039 100644
+index a91144f..0b6df58 100644
 --- a/src/components/polkit_dialog.rs
 +++ b/src/components/polkit_dialog.rs
+@@ -4,7 +4,7 @@
+ 
+ use crate::fl;
+ use crate::subscriptions::polkit_agent::PolkitError;
+-use crate::subscriptions::polkit_agent_helper;
++use crate::subscriptions::polkit_agent_helper::{self, Password};
+ use cosmic::iced::event::{PlatformSpecific, wayland};
+ use cosmic::iced::platform_specific::shell::commands::layer_surface::{
+     KeyboardInteractivity, Layer, destroy_layer_surface,
 @@ -25,8 +25,6 @@ pub static POLKIT_DIALOG_ID: LazyLock<widget::Id> =
  pub struct Params {
      pub pw_name: String,
@@ -22,8 +31,21 @@ index a91144f..8e6e039 100644
      pub details: HashMap<String, String>,
      pub cookie: String,
      // XXX `Clone` bound is awkward here
-@@ -51,6 +49,11 @@ pub struct State {
-     password: String,
+@@ -39,7 +37,7 @@ pub enum Msg {
+     Authenticate,
+     Cancel,
+     Layer(wayland::LayerEvent),
+-    Password(String),
++    Password(Password),
+     Sent(bool),
+     TogglePasswordVisibility,
+ }
+@@ -48,9 +46,14 @@ pub struct State {
+     id: SurfaceId,
+     pub params: Params,
+     responder: Option<polkit_agent_helper::Responder>,
+-    password: String,
++    password: Password,
      password_visible: bool,
      message: Option<String>, // TODO show
 +    /// What the password is for, in the words of the authentication helper, which has checked the
@@ -42,8 +64,12 @@ index a91144f..8e6e039 100644
      msg_invalid_password: String,
  }
  
-@@ -89,6 +93,8 @@ impl State {
-                 password: String::new(),
+@@ -86,9 +90,11 @@ impl State {
+                 id,
+                 params,
+                 responder: None,
+-                password: String::new(),
++                password: Password::default(),
                  password_visible: false,
                  message: None,
 +                info: None,
@@ -51,7 +77,7 @@ index a91144f..8e6e039 100644
                  password_label: String::new(),
                  echo: false,
                  text_input_id,
-@@ -97,12 +103,25 @@ impl State {
+@@ -97,12 +103,27 @@ impl State {
                  msg_cancel: fl!("cancel"),
                  msg_authenticate: fl!("authenticate"),
                  msg_authentication_required: fl!("authentication-required"),
@@ -67,17 +93,19 @@ index a91144f..8e6e039 100644
 +        self.sensitive && self.responder.is_some() && self.info.is_some() && self.prompted
 +    }
 +
-+    /// Each try has a helper of its own, which says again what the password is for.
++    /// Each try has a helper of its own, which says again what the password is for. The last one
++    /// may have ended without an answer.
 +    fn new_try(&mut self) {
++        self.sensitive = true;
 +        self.info = None;
 +        self.prompted = false;
-+        self.password.clear();
++        self.password = Password::default();
 +    }
 +
      pub fn cancel<T>(self) -> Task<T> {
          self.respond(Err(PolkitError::Cancelled))
      }
-@@ -125,6 +144,7 @@ impl State {
+@@ -125,6 +146,7 @@ impl State {
              },
              Msg::Agent(agent_msg) => match agent_msg {
                  polkit_agent_helper::Event::Responder(responder) => {
@@ -85,7 +113,7 @@ index a91144f..8e6e039 100644
                      self.responder = Some(responder);
                  }
                  polkit_agent_helper::Event::Failed => {
-@@ -133,12 +153,16 @@ impl State {
+@@ -133,26 +155,30 @@ impl State {
                  polkit_agent_helper::Event::Request(s, echo) => {
                      self.password_label = s;
                      self.echo = echo;
@@ -103,9 +131,10 @@ index a91144f..8e6e039 100644
                  }
                  polkit_agent_helper::Event::Complete(success) => {
                      if success {
-@@ -147,12 +171,13 @@ impl State {
+                         return (None, self.respond(Ok(())));
+                     } else {
                          self.retries += 1;
-                         self.sensitive = true;
+-                        self.sensitive = true;
                          self.responder = None;
 -                        self.password.clear();
 +                        self.new_try();
@@ -118,7 +147,15 @@ index a91144f..8e6e039 100644
              Msg::Authenticate => {
                  self.sensitive = false; // TODO: show spinner?
                  if let Some(responder) = self.responder.clone() {
-@@ -168,6 +193,7 @@ impl State {
+@@ -161,13 +187,14 @@ impl State {
+                     return (
+                         Some(self),
+                         Task::perform(
+-                            async move { responder.response(&password).await },
++                            async move { responder.response(password).await },
+                             |result| Msg::Sent(result.is_ok()),
+                         ),
+                     );
                  }
              }
              Msg::Cancel => return (None, self.cancel()),
@@ -126,7 +163,28 @@ index a91144f..8e6e039 100644
              Msg::Password(password) => {
                  self.password = password;
              }
-@@ -203,13 +229,11 @@ impl State {
+@@ -177,7 +204,7 @@ impl State {
+             Msg::Sent(success) => {
+                 if !success {
+                     self.sensitive = true;
+-                    self.password.clear();
++                    self.password = Password::default();
+ 
+                     log::error!("failed to send password");
+                 }
+@@ -193,23 +220,21 @@ impl State {
+         let mut password_input = if !self.echo {
+             widget::secure_input(
+                 placeholder,
+-                &self.password,
++                self.password.as_str(),
+                 Some(Msg::TogglePasswordVisibility),
+                 !self.password_visible,
+             )
+             .id(self.text_input_id.clone())
+         } else {
+-            widget::text_input(placeholder, &self.password).id(self.text_input_id.clone())
++            widget::text_input(placeholder, self.password.as_str()).id(self.text_input_id.clone())
          };
          let mut cancel_button = widget::button::standard(&self.msg_cancel).on_press(Msg::Cancel);
          let mut authenticate_button = widget::button::suggested(&self.msg_authenticate);
@@ -139,13 +197,13 @@ index a91144f..8e6e039 100644
 -            }
 +        if self.ready() {
 +            password_input = password_input
-+                .on_input(Msg::Password)
++                .on_input(|s| Msg::Password(s.into()))
 +                .on_submit(|_| Msg::Authenticate);
 +            authenticate_button = authenticate_button.on_press(Msg::Authenticate);
          }
          let mut right_column: Vec<cosmic::Element<_>> = vec![password_input.into()];
          if self.retries > 0 {
-@@ -223,17 +247,11 @@ impl State {
+@@ -223,17 +248,11 @@ impl State {
          } else {
              right_column.push(widget::text::body("").into())
          }
@@ -165,7 +223,7 @@ index a91144f..8e6e039 100644
                  .control(widget::column::with_children(right_column).spacing(4))
                  .icon(icon)
                  .primary_action(authenticate_button)
-@@ -258,3 +276,76 @@ impl State {
+@@ -258,3 +277,92 @@ impl State {
          ])
      }
  }
@@ -211,15 +269,15 @@ index a91144f..8e6e039 100644
 +        ] {
 +            let s = msgs.into_iter().fold(state(), after);
 +            assert!(!s.ready());
-+            let s = after(after(s, Msg::Password("secret".into())), Msg::Authenticate);
-+            assert_eq!(s.password, "");
++            let s = after(after(s, Msg::Password("secret".to_string().into())), Msg::Authenticate);
++            assert_eq!(s.password.as_str(), "");
 +            assert!(s.sensitive);
 +        }
 +        let s = [responder(), info(), prompt()].into_iter().fold(state(), after);
 +        assert!(s.ready());
 +        assert_eq!(s.info.as_deref(), Some("install htop"));
-+        let s = after(s, Msg::Password("secret".into()));
-+        assert_eq!(s.password, "secret");
++        let s = after(s, Msg::Password("secret".to_string().into()));
++        assert_eq!(s.password.as_str(), "secret");
 +        assert!(!after(s, Msg::Authenticate).ready());
 +    }
 +
@@ -229,17 +287,33 @@ index a91144f..8e6e039 100644
 +            responder(),
 +            Msg::Agent(Event::ShowDebug("install htop".into())),
 +            Msg::Agent(Event::Request("Password".into(), false)),
-+            Msg::Password("wrong".into()),
++            Msg::Password("wrong".to_string().into()),
 +            Msg::Authenticate,
 +            Msg::Agent(Event::Complete(false)),
 +        ]
 +        .into_iter()
 +        .fold(state(), after);
-+        assert!(!s.ready() && s.info.is_none() && s.password.is_empty() && s.retries == 1);
++        assert!(!s.ready() && s.info.is_none() && s.password.as_str().is_empty() && s.retries == 1);
 +        let s = [responder(), Msg::Agent(Event::Request("Password".into(), false))]
 +            .into_iter()
 +            .fold(s, after);
 +        assert!(!s.ready());
++    }
++
++    #[test]
++    fn a_helper_that_ended_without_an_answer() {
++        let first = || {
++            [
++                responder(),
++                Msg::Agent(Event::ShowDebug("install htop".into())),
++                Msg::Agent(Event::Request("Password".into(), false)),
++            ]
++        };
++        let s = first().into_iter().fold(state(), after);
++        let s = after(after(s, Msg::Password("secret".to_string().into())), Msg::Authenticate);
++        assert!(!s.ready());
++        let s = first().into_iter().fold(s, after);
++        assert!(s.ready() && s.password.as_str().is_empty());
 +    }
 +}
 diff --git a/src/subscriptions/polkit_agent.rs b/src/subscriptions/polkit_agent.rs
@@ -356,13 +430,81 @@ index f67a4cc..15afccd 100644
 +    }
 +}
 diff --git a/src/subscriptions/polkit_agent_helper.rs b/src/subscriptions/polkit_agent_helper.rs
-index a1082b8..174aaa3 100644
+index a1082b8..4f58286 100644
 --- a/src/subscriptions/polkit_agent_helper.rs
 +++ b/src/subscriptions/polkit_agent_helper.rs
-@@ -59,6 +59,13 @@ pub struct Responder {
+@@ -4,7 +4,7 @@ use std::ops::ControlFlow;
+ use std::path::Path;
+ use std::process::Stdio;
+ use std::{fmt, io};
+-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter};
++use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+ use tokio::net::UnixStream;
+ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+ use tokio::process::Command;
+@@ -14,6 +14,51 @@ use tokio::sync::mpsc::{self, Sender};
+ const HELPER_BIN_PATH: Option<&str> = option_env!("POLKIT_AGENT_HELPER_1");
+ const HELPER_SOCKET_PATH: &str = "/run/polkit/agent-helper.socket";
+ 
++/// A password, overwritten when it is dropped. The text input keeps copies of its own, which this
++/// does not reach.
++#[derive(Clone, Default)]
++pub struct Password(String);
++
++impl Password {
++    pub fn as_str(&self) -> &str {
++        &self.0
++    }
++
++    /// The password and the end of the line, in one piece of memory that never moves.
++    fn line(&self) -> Self {
++        let mut line = String::with_capacity(self.0.len() + 1);
++        line.push_str(&self.0);
++        line.push('\n');
++        Self(line)
++    }
++
++    fn wipe(&mut self) {
++        // SAFETY: zeros are valid UTF-8, and the bytes are ours alone.
++        for b in unsafe { self.0.as_bytes_mut() } {
++            unsafe { std::ptr::write_volatile(b, 0) };
++        }
++        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
++    }
++}
++
++impl Drop for Password {
++    fn drop(&mut self) {
++        self.wipe();
++    }
++}
++
++impl From<String> for Password {
++    fn from(s: String) -> Self {
++        Self(s)
++    }
++}
++
++impl fmt::Debug for Password {
++    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
++        write!(f, "Password")
++    }
++}
++
+ #[derive(Clone, Debug)]
+ pub enum Event {
+     Failed,
+@@ -55,12 +100,19 @@ pub fn subscription(pw_name: &str, cookie: &str) -> Subscription<Event> {
+ 
+ #[derive(Clone)]
+ pub struct Responder {
+-    sender: Sender<String>,
++    sender: Sender<Password>,
  }
  
  impl Responder {
+-    pub async fn response(&self, resp: &str) -> Result<(), ()> {
+-        self.sender.send(resp.to_owned()).await.map_err(|_| ())?;
 +    #[cfg(test)]
 +    pub fn for_test() -> Self {
 +        Self {
@@ -370,6 +512,87 @@ index a1082b8..174aaa3 100644
 +        }
 +    }
 +
-     pub async fn response(&self, resp: &str) -> Result<(), ()> {
-         self.sender.send(resp.to_owned()).await.map_err(|_| ())?;
++    pub async fn response(&self, resp: Password) -> Result<(), ()> {
++        self.sender.send(resp).await.map_err(|_| ())?;
  
+         Ok(())
+     }
+@@ -87,7 +139,7 @@ async fn try_authenticate(
+         }
+     };
+ 
+-    let (sender, mut receiver) = mpsc::channel::<String>(16);
++    let (sender, mut receiver) = mpsc::channel::<Password>(16);
+     let _ = output.send(Event::Responder(Responder { sender })).await;
+ 
+     loop {
+@@ -134,11 +186,11 @@ async fn agent_next(
+ }
+ 
+ async fn responder_next(
+-    msg: &str,
++    msg: &Password,
+     agent_helper: &mut AgentHelper,
+     output: &mut futures::channel::mpsc::Sender<Event>,
+ ) -> ControlFlow<()> {
+-    if let Err(err) = agent_helper.write(msg).await {
++    if let Err(err) = agent_helper.write_line(msg.line().as_str()).await {
+         log::error!(
+             "failed to send message from the responder to the auth helper, error: {}",
+             err.kind()
+@@ -155,7 +207,7 @@ enum AgentHelper {
+     Bin {
+         _child: Box<tokio::process::Child>,
+         stdout: BufReader<tokio::process::ChildStdout>,
+-        stdin: BufWriter<tokio::process::ChildStdin>,
++        stdin: tokio::process::ChildStdin,
+     },
+     Socket {
+         read_half: BufReader<OwnedReadHalf>,
+@@ -207,7 +259,7 @@ impl AgentHelper {
+             .stdout(Stdio::piped())
+             .spawn()?;
+ 
+-        let stdin = BufWriter::new(child.stdin.take().unwrap());
++        let stdin = child.stdin.take().unwrap();
+         let stdout = BufReader::new(child.stdout.take().unwrap());
+ 
+         Ok(Self::Bin {
+@@ -240,14 +292,17 @@ impl AgentHelper {
+     }
+ 
+     async fn write(&mut self, msg: &str) -> io::Result<()> {
+-        let msg = format!("{msg}\n");
++        self.write_line(&format!("{msg}\n")).await
++    }
+ 
++    /// `line` with its end. Not buffered: it may be the password.
++    async fn write_line(&mut self, line: &str) -> io::Result<()> {
+         let writer: &mut (dyn Unpin + Send + Sync + AsyncWrite) = match self {
+             Self::Bin { stdin, .. } => stdin,
+             Self::Socket { write_half, .. } => write_half,
+         };
+ 
+-        writer.write_all(msg.as_bytes()).await?;
++        writer.write_all(line.as_bytes()).await?;
+         writer.flush().await?;
+ 
+         Ok(())
+@@ -270,3 +325,17 @@ fn event(line: &str) -> Result<Event, &str> {
+         }
+     })
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_password_is_overwritten_and_not_printed() {
++        let mut p = Password::from("secret".to_string());
++        assert_eq!(p.line().as_str(), "secret\n");
++        assert_eq!(format!("{p:?}"), "Password");
++        p.wipe();
++        assert_eq!(p.as_str(), "\0".repeat(6));
++    }
++}

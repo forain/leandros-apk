@@ -30,7 +30,7 @@ makedepends="
 	pulseaudio-dev
 	wayland-dev
 "
-options="net !check"  # fetch dependencies, no tests
+options="net"  # fetch dependencies
 source="
 	$_pkgname-$pkgver.tar.gz::https://github.com/pop-os/cosmic-osd/archive/refs/tags/epoch-$_upstreamver.tar.gz
 	0001-polkit-dialog-own-text.patch
@@ -50,7 +50,7 @@ build() {
 }
 
 check() {
-	cargo test --frozen
+	cargo test --frozen polkit
 }
 
 package() {
@@ -59,5 +59,5 @@ package() {
 
 sha512sums="
 26b3e47a7c612c2b3cb021010eb3db66a31accab8a0705060e912d183baec6257002b2100522781a283fb0eec4c20b5bb351a17f2fd6dea7962a065a12bfb313  cosmic-osd-1.12.0.tar.gz
-d611b7b33e00de40bbd666d43d545e622ba1834c1ed468340f4f67d32289d937d56d430e811431a11952bd8bf1e3c243d8e750cf54282da536008cada22d5a9b  0001-polkit-dialog-own-text.patch
+6da14fba0f0ba241cb7fd051648544c52458db4cafe0e287d8d87802c1c29abc7ce6ff84ba79974bb911ca409f03190482f9d1c2d425f0aabac0469e4a16b66a  0001-polkit-dialog-own-text.patch
 "
