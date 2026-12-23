@@ -1,0 +1,375 @@
+diff --git a/i18n/en/cosmic_osd.ftl b/i18n/en/cosmic_osd.ftl
+index 6e2a2d0..054e5d6 100644
+--- a/i18n/en/cosmic_osd.ftl
++++ b/i18n/en/cosmic_osd.ftl
+@@ -1,5 +1,6 @@
+ invalid-password = Invalid password. Please try again.
+ authentication-required = Authentication Required
++checking-request = Checking the request...
+ cancel = Cancel
+ authenticate = Authenticate
+ log-out = Log Out
+diff --git a/src/components/polkit_dialog.rs b/src/components/polkit_dialog.rs
+index a91144f..8e6e039 100644
+--- a/src/components/polkit_dialog.rs
++++ b/src/components/polkit_dialog.rs
+@@ -25,8 +25,6 @@ pub static POLKIT_DIALOG_ID: LazyLock<widget::Id> =
+ pub struct Params {
+     pub pw_name: String,
+     pub action_id: String,
+-    pub message: String,
+-    pub icon_name: Option<String>,
+     pub details: HashMap<String, String>,
+     pub cookie: String,
+     // XXX `Clone` bound is awkward here
+@@ -51,6 +49,11 @@ pub struct State {
+     password: String,
+     password_visible: bool,
+     message: Option<String>, // TODO show
++    /// What the password is for, in the words of the authentication helper, which has checked the
++    /// request. The caller's own text and icon are not shown.
++    info: Option<String>,
++    /// The helper has asked for the password.
++    prompted: bool,
+     password_label: String,  // TODO
+     echo: bool,
+     pub text_input_id: iced::id::Id,
+@@ -60,6 +63,7 @@ pub struct State {
+     msg_cancel: String,
+     msg_authenticate: String,
+     msg_authentication_required: String,
++    msg_checking_request: String,
+     msg_invalid_password: String,
+ }
+ 
+@@ -89,6 +93,8 @@ impl State {
+                 password: String::new(),
+                 password_visible: false,
+                 message: None,
++                info: None,
++                prompted: false,
+                 password_label: String::new(),
+                 echo: false,
+                 text_input_id,
+@@ -97,12 +103,25 @@ impl State {
+                 msg_cancel: fl!("cancel"),
+                 msg_authenticate: fl!("authenticate"),
+                 msg_authentication_required: fl!("authentication-required"),
++                msg_checking_request: fl!("checking-request"),
+                 msg_invalid_password: fl!("invalid-password"),
+             },
+             cmd,
+         )
+     }
+ 
++    /// A password is taken only while the dialog says what it is for.
++    fn ready(&self) -> bool {
++        self.sensitive && self.responder.is_some() && self.info.is_some() && self.prompted
++    }
++
++    /// Each try has a helper of its own, which says again what the password is for.
++    fn new_try(&mut self) {
++        self.info = None;
++        self.prompted = false;
++        self.password.clear();
++    }
++
+     pub fn cancel<T>(self) -> Task<T> {
+         self.respond(Err(PolkitError::Cancelled))
+     }
+@@ -125,6 +144,7 @@ impl State {
+             },
+             Msg::Agent(agent_msg) => match agent_msg {
+                 polkit_agent_helper::Event::Responder(responder) => {
++                    self.new_try();
+                     self.responder = Some(responder);
+                 }
+                 polkit_agent_helper::Event::Failed => {
+@@ -133,12 +153,16 @@ impl State {
+                 polkit_agent_helper::Event::Request(s, echo) => {
+                     self.password_label = s;
+                     self.echo = echo;
++                    self.prompted = true;
++                    // The input was off until now, and loses the focus while it is.
++                    let cmd = widget::text_input::focus(self.text_input_id.clone());
++                    return (Some(self), cmd);
+                 }
+                 polkit_agent_helper::Event::ShowError(s) => {
+                     self.message = Some(s);
+                 }
+                 polkit_agent_helper::Event::ShowDebug(s) => {
+-                    self.message = Some(s);
++                    self.info = Some(s);
+                 }
+                 polkit_agent_helper::Event::Complete(success) => {
+                     if success {
+@@ -147,12 +171,13 @@ impl State {
+                         self.retries += 1;
+                         self.sensitive = true;
+                         self.responder = None;
+-                        self.password.clear();
++                        self.new_try();
+                         let cmd = widget::text_input::focus(self.text_input_id.clone());
+                         return (Some(self), cmd);
+                     };
+                 }
+             },
++            Msg::Authenticate if !self.ready() => {}
+             Msg::Authenticate => {
+                 self.sensitive = false; // TODO: show spinner?
+                 if let Some(responder) = self.responder.clone() {
+@@ -168,6 +193,7 @@ impl State {
+                 }
+             }
+             Msg::Cancel => return (None, self.cancel()),
++            Msg::Password(_) if !self.ready() => {}
+             Msg::Password(password) => {
+                 self.password = password;
+             }
+@@ -203,13 +229,11 @@ impl State {
+         };
+         let mut cancel_button = widget::button::standard(&self.msg_cancel).on_press(Msg::Cancel);
+         let mut authenticate_button = widget::button::suggested(&self.msg_authenticate);
+-        if self.sensitive {
+-            password_input = password_input.on_input(Msg::Password);
+-
+-            if self.responder.is_some() {
+-                password_input = password_input.on_submit(|_| Msg::Authenticate);
+-                authenticate_button = authenticate_button.on_press(Msg::Authenticate);
+-            }
++        if self.ready() {
++            password_input = password_input
++                .on_input(Msg::Password)
++                .on_submit(|_| Msg::Authenticate);
++            authenticate_button = authenticate_button.on_press(Msg::Authenticate);
+         }
+         let mut right_column: Vec<cosmic::Element<_>> = vec![password_input.into()];
+         if self.retries > 0 {
+@@ -223,17 +247,11 @@ impl State {
+         } else {
+             right_column.push(widget::text::body("").into())
+         }
+-        let icon = widget::icon::from_name(
+-            self.params
+-                .icon_name
+-                .as_deref()
+-                .unwrap_or("dialog-authentication"),
+-        )
+-        .size(64);
++        let icon = widget::icon::from_name("dialog-authentication").size(64);
+         widget::autosize::autosize(
+             widget::dialog::dialog()
+                 .title(&self.msg_authentication_required)
+-                .body(&self.params.message)
++                .body(self.info.as_ref().unwrap_or(&self.msg_checking_request))
+                 .control(widget::column::with_children(right_column).spacing(4))
+                 .icon(icon)
+                 .primary_action(authenticate_button)
+@@ -258,3 +276,76 @@ impl State {
+         ])
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use polkit_agent_helper::{Event, Responder};
++
++    fn state() -> State {
++        let (sender, _) = oneshot::channel();
++        State::new::<()>(
++            SurfaceId::unique(),
++            Params {
++                pw_name: "user".into(),
++                action_id: "test".into(),
++                details: HashMap::new(),
++                cookie: "cookie".into(),
++                response_sender: Arc::new(Mutex::new(Some(sender))),
++            },
++        )
++        .0
++    }
++
++    fn after(state: State, msg: Msg) -> State {
++        state.update(msg).0.expect("the dialog stays open")
++    }
++
++    fn responder() -> Msg {
++        Msg::Agent(Event::Responder(Responder::for_test()))
++    }
++
++    #[test]
++    fn no_password_before_the_text_and_the_prompt() {
++        let info = || Msg::Agent(Event::ShowDebug("install htop".into()));
++        let prompt = || Msg::Agent(Event::Request("Password".into(), false));
++        for msgs in [
++            vec![],
++            vec![responder()],
++            vec![responder(), info()],
++            vec![responder(), prompt()],
++            vec![info(), prompt()],
++        ] {
++            let s = msgs.into_iter().fold(state(), after);
++            assert!(!s.ready());
++            let s = after(after(s, Msg::Password("secret".into())), Msg::Authenticate);
++            assert_eq!(s.password, "");
++            assert!(s.sensitive);
++        }
++        let s = [responder(), info(), prompt()].into_iter().fold(state(), after);
++        assert!(s.ready());
++        assert_eq!(s.info.as_deref(), Some("install htop"));
++        let s = after(s, Msg::Password("secret".into()));
++        assert_eq!(s.password, "secret");
++        assert!(!after(s, Msg::Authenticate).ready());
++    }
++
++    #[test]
++    fn a_wrong_password_starts_from_the_beginning() {
++        let s = [
++            responder(),
++            Msg::Agent(Event::ShowDebug("install htop".into())),
++            Msg::Agent(Event::Request("Password".into(), false)),
++            Msg::Password("wrong".into()),
++            Msg::Authenticate,
++            Msg::Agent(Event::Complete(false)),
++        ]
++        .into_iter()
++        .fold(state(), after);
++        assert!(!s.ready() && s.info.is_none() && s.password.is_empty() && s.retries == 1);
++        let s = [responder(), Msg::Agent(Event::Request("Password".into(), false))]
++            .into_iter()
++            .fold(s, after);
++        assert!(!s.ready());
++    }
++}
+diff --git a/src/subscriptions/polkit_agent.rs b/src/subscriptions/polkit_agent.rs
+index f67a4cc..15afccd 100644
+--- a/src/subscriptions/polkit_agent.rs
++++ b/src/subscriptions/polkit_agent.rs
+@@ -1,9 +1,8 @@
+-// TODO: only open one dialog at a time?
+-
+ use cosmic::iced::Subscription;
+ use cosmic::iced::futures::FutureExt;
+ use std::collections::HashMap;
+ use std::hash::Hash;
++use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Arc, Mutex};
+ use tokio::sync::{mpsc, oneshot};
+ use tokio_stream::wrappers::ReceiverStream;
+@@ -119,6 +118,23 @@ trait PolkitAuthority {
+ 
+ struct PolkitAgent {
+     sender: mpsc::Sender<Event>,
++    /// A dialog is open; there is one at a time.
++    open: AtomicBool,
++}
++
++/// The right to have the dialog open, given back when the call ends, however it does.
++struct Open<'a>(&'a AtomicBool);
++
++impl<'a> Open<'a> {
++    fn new(open: &'a AtomicBool) -> Option<Self> {
++        (!open.swap(true, Ordering::AcqRel)).then(|| Self(open))
++    }
++}
++
++impl Drop for Open<'_> {
++    fn drop(&mut self) {
++        self.0.store(false, Ordering::Release);
++    }
+ }
+ 
+ #[zbus::interface(name = "org.freedesktop.PolicyKit1.AuthenticationAgent")]
+@@ -126,32 +142,31 @@ impl PolkitAgent {
+     async fn begin_authentication(
+         &self,
+         action_id: String,
+-        message: String,
+-        icon_name: String,
++        // Any program can call this: the dialog shows neither its text nor its icon
++        #[allow(unused_variables)] message: String,
++        #[allow(unused_variables)] icon_name: String,
+         details: HashMap<String, String>,
+         cookie: String,
+         identities: Vec<Identity<'_>>,
+     ) -> Result<(), PolkitError> {
+         if let Some((_uid, pw_name)) = select_user_from_identities(&identities) {
+-            let (response_sender, response_receiver) = oneshot::channel();
+-            let icon_name = if !icon_name.is_empty() {
+-                Some(icon_name)
+-            } else {
+-                None
++            let Some(_open) = Open::new(&self.open) else {
++                return Err(PolkitError::Failed);
+             };
++            let (response_sender, response_receiver) = oneshot::channel();
+             let _ = self
+                 .sender
+                 .send(Event::CreateDialog(polkit_dialog::Params {
+                     pw_name,
+                     action_id,
+-                    message,
+-                    icon_name,
+                     details,
+                     cookie,
+                     response_sender: Arc::new(Mutex::new(Some(response_sender))),
+                 }))
+                 .await;
+-            response_receiver.await.unwrap()
++            response_receiver
++                .await
++                .unwrap_or(Err(PolkitError::Cancelled))
+         } else {
+             Err(PolkitError::Failed)
+         }
+@@ -189,7 +204,10 @@ async fn register_agent(
+     system_connection: &zbus::Connection,
+     sender: mpsc::Sender<Event>,
+ ) -> zbus::Result<()> {
+-    let agent = PolkitAgent { sender };
++    let agent = PolkitAgent {
++        sender,
++        open: AtomicBool::new(false),
++    };
+     system_connection
+         .object_server()
+         .at(OBJECT_PATH, agent)
+@@ -212,3 +230,19 @@ async fn register_agent(
+         .await?;
+     Ok(())
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn one_dialog_at_a_time() {
++        let open = AtomicBool::new(false);
++        let first = Open::new(&open);
++        assert!(first.is_some());
++        assert!(Open::new(&open).is_none());
++        assert!(Open::new(&open).is_none(), "a refused one gives nothing back");
++        drop(first);
++        assert!(Open::new(&open).is_some());
++    }
++}
+diff --git a/src/subscriptions/polkit_agent_helper.rs b/src/subscriptions/polkit_agent_helper.rs
+index a1082b8..174aaa3 100644
+--- a/src/subscriptions/polkit_agent_helper.rs
++++ b/src/subscriptions/polkit_agent_helper.rs
+@@ -59,6 +59,13 @@ pub struct Responder {
+ }
+ 
+ impl Responder {
++    #[cfg(test)]
++    pub fn for_test() -> Self {
++        Self {
++            sender: mpsc::channel(1).0,
++        }
++    }
++
+     pub async fn response(&self, resp: &str) -> Result<(), ()> {
+         self.sender.send(resp.to_owned()).await.map_err(|_| ())?;
+ 

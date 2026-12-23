@@ -7,12 +7,12 @@ pkgname=cosmic-osd-leandros
 pkgver=1.12.0
 _upstreamver="${pkgver/_beta/-beta.}"
 _upstreamver="${_upstreamver/_p/.}"
-pkgrel=1
+pkgrel=2
 _alpine_pkgrel=0
 provides="cosmic-osd=$pkgver-r$_alpine_pkgrel"
 replaces="cosmic-osd"
 provider_priority=100
-pkgdesc="On-Screen Display for the COSMIC Desktop Environment (LeandrOS: wgpu renderer enabled)"
+pkgdesc="On-Screen Display for the COSMIC Desktop Environment (LeandrOS: wgpu renderer enabled, password dialog with its own text)"
 url="https://github.com/pop-os/cosmic-osd"
 # armv7, armhf, x86: DO NOT RE-ENABLE! 32-bit is problematic, often requires carrying patches to fix
 # riscv64: too slow to build
@@ -33,6 +33,7 @@ makedepends="
 options="net !check"  # fetch dependencies, no tests
 source="
 	$_pkgname-$pkgver.tar.gz::https://github.com/pop-os/cosmic-osd/archive/refs/tags/epoch-$_upstreamver.tar.gz
+	0001-polkit-dialog-own-text.patch
 "
 builddir="$srcdir/$_pkgname-epoch-$_upstreamver"
 
@@ -58,4 +59,5 @@ package() {
 
 sha512sums="
 26b3e47a7c612c2b3cb021010eb3db66a31accab8a0705060e912d183baec6257002b2100522781a283fb0eec4c20b5bb351a17f2fd6dea7962a065a12bfb313  cosmic-osd-1.12.0.tar.gz
+d611b7b33e00de40bbd666d43d545e622ba1834c1ed468340f4f67d32289d937d56d430e811431a11952bd8bf1e3c243d8e750cf54282da536008cada22d5a9b  0001-polkit-dialog-own-text.patch
 "
