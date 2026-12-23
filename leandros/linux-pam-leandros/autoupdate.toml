@@ -1,0 +1,16 @@
+# Follows Alpine's main/linux-pam (kind "alpine-follow"): pkgver, pkgrel and aports commit come from Alpine, never
+# from upstream tags. A delta that no longer matches Alpine's text fails the bump (issue, nothing published).
+[upstream]
+kind = "alpine-follow"
+aport = "main/linux-pam"
+
+[recipe]
+var = "pkgver"
+alpine = "main/linux-pam"
+
+[policy]
+mode = "auto"
+auto_levels = ["patch", "minor", "major"]
+
+[pin]
+skip = []

@@ -13,7 +13,8 @@ Standard transform (the version-match rule: pkgver is Alpine's exactly):
   pkgname=<name> -> _pkgname=<name> + pkgname=<name>-leandros ($pkgname in the body becomes $_pkgname),
   pkgrel -> _alpine_pkgrel=<Alpine's> + our pkgrel (0 on a new pkgver, +1 when only the recipe changed),
   provides="<name>=$pkgver-r$_alpine_pkgrel" replaces="<name>" provider_priority=100,
-  patches appended to source=/sha512sums. The upstream tarball checksum stays Alpine's.
+  patches appended to source=/sha512sums. The upstream tarball checksum stays Alpine's. Alpine's own files named in
+  source= are copied into the recipe dir.
 """
 import hashlib
 import os
@@ -25,6 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common as C
 
 RAW = "https://raw.githubusercontent.com/alpinelinux/aports/%s/%s/APKBUILD"
+FILES = "https://raw.githubusercontent.com/alpinelinux/aports/%s/%s/%s"
 
 
 def read_ref(pkg):
@@ -38,7 +40,27 @@ def read_ref(pkg):
     return ref
 
 
+def sync_files(pkg, aport, commit):
+    """The files next to Alpine's APKBUILD that the generated recipe still lists (pam.d files and the like), at that commit.
+    Call it when the new APKBUILD is written; its checksums are Alpine's and decide."""
+    text = open(C.apkbuild_path(pkg)).read()
+    m = re.search(r'(?ms)^source="(.*?)"', text)
+    local = {t for t in (m.group(1).split() if m else []) if "/" not in t and "$" not in t}
+    theirs = {n: h for h, n in parse_sums(alpine_text(aport, commit))}
+    for h, n in parse_sums(text):
+        if n not in local or theirs.get(n) != h:
+            continue
+        p = os.path.join(C.pkg_dir(pkg), n)
+        if os.path.exists(p) and hashlib.sha512(open(p, "rb").read()).hexdigest() == h:
+            continue
+        data = C.http(FILES % (commit, aport, n), accept_json=False).encode()
+        if hashlib.sha512(data).hexdigest() != h:
+            raise SystemExit("%s: %s at aports %s does not have the checksum of Alpine's APKBUILD" % (pkg, n, commit[:12]))
+        open(p, "wb").write(data)
+
+
 def write_ref(pkg, aport, commit):
+    sync_files(pkg, aport, commit)
     with open(os.path.join(C.pkg_dir(pkg), "alpine.ref"), "w") as f:
         f.write("# Alpine aport this recipe follows (ci/autoupdate/follow.py); the APKBUILD is generated from it.\n")
         f.write("aport=%s\ncommit=%s\n" % (aport, commit))
