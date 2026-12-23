@@ -1,0 +1,16 @@
+# Follows Alpine's community/gvfs (kind "alpine-follow"): pkgver/pkgrel/aports commit come from Alpine, never
+# from upstream tags (version-match rule). A patch that no longer applies fails the bump (issue, nothing published).
+[upstream]
+kind = "alpine-follow"
+aport = "community/gvfs"
+
+[recipe]
+var = "pkgver"
+alpine = "community/gvfs"
+
+[policy]
+mode = "auto"
+auto_levels = ["patch", "minor", "major"]
+
+[pin]
+skip = []
