@@ -37,6 +37,9 @@ CHECK=$(cat <<'X'
 X
 )
 CHECK="$CHECK" awk '{print} /^\tDESTDIR="\$pkgdir" meson install / {print ENVIRON["CHECK"]}' $tmp > $tmp.2 && mv $tmp.2 $tmp
+# came in with the -dev packages that are gone
+need '^makedepends="$'
+! grep -q '^	dbus-dev$' $tmp && sed -i 's/^makedepends="$/&\n	dbus-dev/' $tmp
 set_arch
 add_desc "LeandrOS: without online accounts and password store"
 need '^depends="gsettings-desktop-schemas"$' '^triggers="\$pkgname\.trigger=' '^subpackages="\$pkgname-lang"$' '-Dsystemduserunitdir=no' \
