@@ -6,7 +6,7 @@
 
 Recipe dir leandros/<pkg>/ (pkg = <name>-leandros):
   alpine.ref   aport=<repo/dir> and commit=<aports sha>
-  *.patch      our patches, appended to source= (their sha512 added to sha512sums)
+  *.patch      our patches (those Alpine's source= does not name), appended to source= (their sha512 added to sha512sums)
   delta.sh     optional sh filter run on the already-renamed APKBUILD (stdin -> stdout); the small per-package delta
                (feature flags, arch, options)
 Standard transform (the version-match rule: pkgver is Alpine's exactly):
@@ -100,8 +100,9 @@ def transform(pkg, text, commit, aport, pkgrel):
         text = re.sub(r"(?m)^(source=\")", 'builddir="$srcdir/$_pkgname-$pkgver"\n\\1', text, count=1)
     # patches
     d = C.pkg_dir(pkg)
-    patches = sorted(f for f in os.listdir(d) if f.endswith(".patch"))
     m = re.search(r'(?ms)^source="(.*?)"', text)
+    theirs = set(m.group(1).split())  # Alpine's own patches lie in the recipe dir too (sync_files): already listed
+    patches = sorted(f for f in os.listdir(d) if f.endswith(".patch") and f not in theirs)
     toks = m.group(1).split() + patches
     text = text[:m.start()] + 'source="\n' + "".join("\t%s\n" % t for t in toks) + '"' + text[m.end():]
     sums = parse_sums(text)
