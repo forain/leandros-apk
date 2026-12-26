@@ -6,7 +6,7 @@
 # -Dmesa-clc=system), wayland only, no GLX, no GLES1, no VA-API, no rusticl, LeandrOS patches.
 pkgname=mesa-leandros
 pkgver=26.3.3
-pkgrel=1
+pkgrel=2
 pkgdesc="Mesa for LeandrOS: zink, virgl, softpipe, v3d/v3dv (aarch64), iris/ANV/NVK (x86_64), Venus"
 url="https://www.mesa3d.org"
 arch="aarch64 x86_64"
@@ -72,6 +72,7 @@ source="https://archive.mesa3d.org/mesa-${pkgver/_/-}.tar.xz
 	0002-virgl-no-triangle-fans-on-gles-hosts.patch
 	0003-v3dv-single-device-display-fd.patch
 	0004-v3d-driconf-cosmic-comp-nonmsaa-texture-limit.patch
+	0005-v3d-tfu-copy-for-blits-from-linear.patch
 	"
 builddir="$srcdir/mesa-${pkgver/_/-}"
 
@@ -310,4 +311,5 @@ bc1824e1e4452a40732fc69874d7e1a66f7803717a314790dcf48867eba34bc9441331ef031e3869
 6e5427f36564e3a1f9d04b989f2cd7d71ebee5b13f6db0da5433a21304fd95d5d6054ddb329022de0b37c7d982a728754b23d3e4a3c295040f4d40bf13f574e4  0002-virgl-no-triangle-fans-on-gles-hosts.patch
 7cbdb2f994a4e17edf7033f01bb2f9513e792ffcce82e87868e36b43a89b9067924df71faff8b5b28bc0492f6d2fa61ac98a2e4d42e73e05122b1915cb67fc34  0003-v3dv-single-device-display-fd.patch
 41c5b521b13928602d0d9656cf2cd7b8f131abcd2fa5a97679dc9d2aaf72623bb095427c2141b8e5084eabff177d5acd69f14d3f0c1be725950444e8ae6cb6a9  0004-v3d-driconf-cosmic-comp-nonmsaa-texture-limit.patch
+86cc3c034afceb450ed41dde7a656fb93bea7ed02e67e30f2b8b28b81d942ba577bebd42e4dd7a251bb8edeeddfa437161484c4e677fcd225e59ff77801055fc  0005-v3d-tfu-copy-for-blits-from-linear.patch
 "
