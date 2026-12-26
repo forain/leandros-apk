@@ -4,7 +4,7 @@
 # versions when a pin cannot be met). Members with a LeandrOS build are pinned by their -leandros name.
 pkgname=cosmic-leandros
 pkgver=1.12.0
-pkgrel=5
+pkgrel=6
 _alpine_group=cosmic
 pkgdesc="LeandrOS COSMIC desktop set: every COSMIC package at one exact Alpine edge version"
 url="https://github.com/forain/leandros-apk"
@@ -15,7 +15,7 @@ depends="
 	cosmic-app-library=1.12.0-r0
 	cosmic-applets=1.12.0-r0
 	cosmic-bg=1.12.0-r0
-	cosmic-comp-leandros=1.12.0-r1
+	cosmic-comp-leandros=1.12.0-r2
 	cosmic-edit=1.12.0-r0
 	cosmic-files-leandros=1.12.0-r0
 	cosmic-greeter-leandros=1.12.0-r1
