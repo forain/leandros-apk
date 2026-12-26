@@ -1,0 +1,43 @@
+diff --git a/src/backend/render/wayland/blur_effect.rs b/src/backend/render/wayland/blur_effect.rs
+index b8a7935..5f9e4dd 100644
+--- a/src/backend/render/wayland/blur_effect.rs
++++ b/src/backend/render/wayland/blur_effect.rs
+@@ -566,6 +566,16 @@ fn blit_from_active_fb(
+     }
+ }
+ 
++/// The part of a blur level, that is read by the next pass.
++///
++/// Both shaders sample at most `offset` texels away from the level (plus one for the linear filter).
++/// These have to be transparent. Everything further out is never read, and touching it anyway would make
++/// even the smallest level as expensive as the full sized one on tile-based GPUs.
++fn sampled_area(level_size: Size<i32, Physical>, offset: f64) -> Rectangle<i32, Physical> {
++    let margin = offset.ceil() as i32 + 2;
++    Rectangle::from_size(level_size + Size::from((margin, margin)))
++}
++
+ fn render_blur(
+     renderer: &mut GlesRenderer,
+     shaders: &BlurShaders,
+@@ -595,9 +605,7 @@ fn render_blur(
+         )?;
+         frame.clear(
+             Color32F::new(0., 0., 0., 0.),
+-            &[Rectangle::from_size(
+-                tex_size.to_logical(1, Transform::Normal).to_physical(1),
+-            )],
++            &[sampled_area(target_tex_size, offset)],
+         )?;
+         frame.with_context(|gl| unsafe {
+             gl.TexParameteri(
+@@ -658,9 +666,7 @@ fn render_blur(
+         )?;
+         frame.clear(
+             Color32F::new(0., 0., 0., 0.),
+-            &[Rectangle::from_size(
+-                tex_size.to_logical(1, Transform::Normal).to_physical(1),
+-            )],
++            &[sampled_area(target_tex_size, offset)],
+         )?;
+         frame.with_context(|gl| unsafe {
+             gl.TexParameteri(

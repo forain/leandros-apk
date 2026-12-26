@@ -1,0 +1,264 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leandro Forain <forain@gmail.com>
+Date: Fri, 25 Dec 2026 21:37:12 -0300
+Subject: [PATCH 1/2] gles: Create the fences of sampled textures once per
+ frame
+
+---
+ src/backend/renderer/gles/mod.rs     | 22 +++++--
+ src/backend/renderer/gles/texture.rs | 93 +++++++++++++++++++++++++++-
+ 2 files changed, 108 insertions(+), 7 deletions(-)
+
+diff --git a/src/backend/renderer/gles/mod.rs b/src/backend/renderer/gles/mod.rs
+index 7518d19..c936313 100644
+--- a/src/backend/renderer/gles/mod.rs
++++ b/src/backend/renderer/gles/mod.rs
+@@ -15,7 +15,7 @@ use std::{
+     ptr,
+     rc::Rc,
+     sync::{
+-        Arc, Mutex, RwLock, RwLockWriteGuard, TryLockError,
++        Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
+         atomic::{AtomicBool, AtomicPtr, Ordering},
+         mpsc::{self, Sender},
+     },
+@@ -438,6 +438,7 @@ pub struct GlesFrame<'frame, 'buffer> {
+     size: Size<i32, Physical>,
+     tex_program_override: Option<(GlesTexProgram, Vec<Uniform<'static>>)>,
+     finished: AtomicBool,
++    sampled: SampledTextures,
+ 
+     span: EnteredSpan,
+ 
+@@ -769,7 +770,7 @@ impl GlesRenderer {
+         }
+ 
+         let bind = || {
+-            let mut sync_lock = texture.0.sync.write().unwrap();
++            let mut sync_lock = texture.0.lock_for_write();
+             let mut fbo = 0;
+             unsafe {
+                 sync_lock.wait_for_all(&self.gl);
+@@ -946,6 +947,7 @@ impl ImportMemWl for GlesRenderer {
+                         let new = Arc::new(GlesTextureInternal {
+                             texture: tex,
+                             sync: RwLock::default(),
++                            pending_reads: PendingReads::default(),
+                             format: Some(internal_format),
+                             has_alpha,
+                             is_external: false,
+@@ -961,7 +963,7 @@ impl ImportMemWl for GlesRenderer {
+                     }),
+             );
+ 
+-            let mut sync_lock = texture.0.sync.write().unwrap();
++            let mut sync_lock = texture.0.lock_for_write();
+             unsafe {
+                 sync_lock.wait_for_all(&self.gl);
+                 self.gl.BindTexture(ffi::TEXTURE_2D, texture.0.texture);
+@@ -1116,6 +1118,7 @@ impl ImportMem for GlesRenderer {
+             GlesTextureInternal {
+                 texture: tex,
+                 sync,
++                pending_reads: PendingReads::default(),
+                 format: Some(internal),
+                 has_alpha,
+                 is_external: false,
+@@ -1153,7 +1156,7 @@ impl ImportMem for GlesRenderer {
+             return Err(GlesError::UnexpectedSize);
+         }
+ 
+-        let mut sync_lock = texture.0.sync.write().unwrap();
++        let mut sync_lock = texture.0.lock_for_write();
+         unsafe {
+             self.egl.make_current()?;
+             sync_lock.wait_for_all(&self.gl);
+@@ -1257,6 +1260,7 @@ impl ImportEgl for GlesRenderer {
+         let texture = GlesTexture(Arc::new(GlesTextureInternal {
+             texture: tex,
+             sync: RwLock::default(),
++            pending_reads: PendingReads::default(),
+             format: match egl.format {
+                 EGLFormat::RGB | EGLFormat::RGBA => Some(ffi::RGBA8),
+                 EGLFormat::External => None,
+@@ -1311,6 +1315,7 @@ impl ImportDma for GlesRenderer {
+             let texture = GlesTexture(Arc::new(GlesTextureInternal {
+                 texture: tex,
+                 sync: RwLock::default(),
++                pending_reads: PendingReads::default(),
+                 format: Some(format),
+                 has_alpha,
+                 is_external,
+@@ -2322,6 +2327,7 @@ impl Renderer for GlesRenderer {
+             size: output_size,
+             tex_program_override: None,
+             finished: AtomicBool::new(false),
++            sampled: SampledTextures::default(),
+ 
+             span,
+ 
+@@ -2556,6 +2562,8 @@ impl GlesFrame<'_, '_> {
+             return Ok(SyncPoint::signaled());
+         }
+ 
++        self.sampled.flush(&self.renderer.gl);
++
+         let finish_gpu_span = self
+             .renderer
+             .profiler
+@@ -2976,7 +2984,7 @@ impl GlesFrame<'_, '_> {
+ 
+         // render
+         let gl = &self.renderer.gl;
+-        let sync_lock = tex.0.sync.read().unwrap();
++        let sync_lock = self.sampled.lock_for_read(tex, gl);
+         unsafe {
+             sync_lock.wait_for_upload(gl);
+             let scope = self
+@@ -3095,7 +3103,7 @@ impl GlesFrame<'_, '_> {
+             drop(scope);
+ 
+             if self.renderer.capabilities.contains(&Capability::Fencing) {
+-                sync_lock.update_read(gl);
++                self.sampled.push(tex, &sync_lock);
+             } else if self.renderer.egl.is_shared() {
+                 gl.Finish();
+             };
+@@ -3369,6 +3377,8 @@ where
+     type Guard = GlesFrameGuard<'a, 'frame, 'buffer>;
+ 
+     fn renderer(&'a mut self) -> Self::Guard {
++        // The renderer might be used to modify textures sampled by this frame.
++        self.sampled.flush(&self.renderer.gl);
+         GlesFrameGuard {
+             renderer: &mut self.renderer,
+             target: &mut self.target,
+diff --git a/src/backend/renderer/gles/texture.rs b/src/backend/renderer/gles/texture.rs
+index a97a94f..72022f5 100644
+--- a/src/backend/renderer/gles/texture.rs
++++ b/src/backend/renderer/gles/texture.rs
+@@ -1,7 +1,7 @@
+ use ffi::Gles2;
+ 
+ use super::*;
+-use std::sync::Arc;
++use std::sync::{Arc, Condvar};
+ 
+ /// A handle to a GLES texture
+ ///
+@@ -30,6 +30,7 @@ impl GlesTexture {
+         GlesTexture(Arc::new(GlesTextureInternal {
+             texture: tex,
+             sync: RwLock::default(),
++            pending_reads: PendingReads::default(),
+             format: internal_format,
+             has_alpha: !opaque,
+             is_external: false,
+@@ -120,10 +121,35 @@ impl TextureSync {
+     }
+ }
+ 
++/// Number of unfinished frames, that sampled a texture without having created the fence for it yet.
++///
++/// A fence per draw call would be simpler, but every `glFenceSync` in a shared context has to submit
++/// all rendering recorded so far. On a tile-based GPU that splits the frame into one render pass per
++/// draw call, each of which loads and stores the whole framebuffer.
++#[derive(Debug, Default)]
++pub(super) struct PendingReads {
++    frames: Mutex<usize>,
++    done: Condvar,
++}
++
++impl PendingReads {
++    fn wait(&self) {
++        let mut frames = self.frames.lock().unwrap();
++        while *frames != 0 {
++            frames = self.done.wait(frames).unwrap();
++        }
++    }
++
++    fn is_empty(&self) -> bool {
++        *self.frames.lock().unwrap() == 0
++    }
++}
++
+ #[derive(Debug)]
+ pub(super) struct GlesTextureInternal {
+     pub(super) texture: ffi::types::GLuint,
+     pub(super) sync: RwLock<TextureSync>,
++    pub(super) pending_reads: PendingReads,
+     pub(super) format: Option<ffi::types::GLenum>,
+     pub(super) has_alpha: bool,
+     pub(super) is_external: bool,
+@@ -135,6 +161,71 @@ pub(super) struct GlesTextureInternal {
+ unsafe impl Send for GlesTextureInternal {}
+ unsafe impl Sync for GlesTextureInternal {}
+ 
++impl GlesTextureInternal {
++    /// Locks the texture for modification.
++    ///
++    /// Waits for frames of other threads, that sampled the texture, to create their fences. After
++    /// that the fences in the returned [`TextureSync`] cover every use of the texture.
++    ///
++    /// Must not be called with pending reads on the current thread, see [`SampledTextures`].
++    pub(super) fn lock_for_write(&self) -> RwLockWriteGuard<'_, TextureSync> {
++        loop {
++            // Never wait with the lock held, the other frame might want to sample the texture again.
++            self.pending_reads.wait();
++            let sync = self.sync.write().unwrap();
++            // New reads are only added with the read lock held.
++            if self.pending_reads.is_empty() {
++                return sync;
++            }
++        }
++    }
++}
++
++/// Textures sampled by a frame since the last fence was created.
++///
++/// Other threads wait for these in [`GlesTextureInternal::lock_for_write`], so [`Self::flush`] has to be
++/// called before blocking on any texture.
++#[derive(Debug, Default)]
++pub(super) struct SampledTextures(Vec<GlesTexture>);
++
++impl SampledTextures {
++    /// Locks a texture for sampling, creating the outstanding fences first, if that would block.
++    pub(super) fn lock_for_read<'a>(
++        &mut self,
++        texture: &'a GlesTexture,
++        gl: &Gles2,
++    ) -> RwLockReadGuard<'a, TextureSync> {
++        match texture.0.sync.try_read() {
++            Ok(guard) => guard,
++            Err(_) => {
++                self.flush(gl);
++                texture.0.sync.read().unwrap()
++            }
++        }
++    }
++
++    /// Remembers a texture, that is read by the recorded commands.
++    ///
++    /// The lock returned by [`Self::lock_for_read`] still has to be held.
++    pub(super) fn push(&mut self, texture: &GlesTexture, _lock: &RwLockReadGuard<'_, TextureSync>) {
++        if !self.0.iter().any(|tex| Arc::ptr_eq(&tex.0, &texture.0)) {
++            *texture.0.pending_reads.frames.lock().unwrap() += 1;
++            self.0.push(texture.clone());
++        }
++    }
++
++    /// Creates the fences for all remembered textures.
++    pub(super) fn flush(&mut self, gl: &Gles2) {
++        for texture in self.0.drain(..) {
++            // Can't block for long: writers don't wait while holding the lock, unless they are
++            // a frame rendering to the texture, which can't have been started with our read pending.
++            texture.0.sync.read().unwrap().update_read(gl);
++            *texture.0.pending_reads.frames.lock().unwrap() -= 1;
++            texture.0.pending_reads.done.notify_all();
++        }
++    }
++}
++
+ impl Drop for GlesTextureInternal {
+     fn drop(&mut self) {
+         let _ = self

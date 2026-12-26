@@ -7,7 +7,7 @@ pkgname=cosmic-comp-leandros
 pkgver=1.12.0
 _upstreamver="${pkgver/_beta/-beta.}"
 _upstreamver="${_upstreamver/_p/.}"
-pkgrel=1
+pkgrel=2
 _alpine_pkgrel=1
 provides="cosmic-comp=$pkgver-r$_alpine_pkgrel"
 replaces="cosmic-comp"
@@ -40,12 +40,24 @@ source="
 	0001-toplevel-info-weak-window.patch
 	0002-kms-frame-callbacks-while-dpms-off.patch
 	0003-idle-inhibit-ignores-powered-off-outputs.patch
+	0004-blur-touch-only-the-needed-part-of-each-level.patch
+	smithay-0001-fence-sampled-textures-once-per-frame.diff
+	smithay-0002-scissor-box-of-the-damage.diff
 "
 builddir="$srcdir/$_pkgname-epoch-$_upstreamver"
 
 prepare() {
 	default_prepare
 	cargo fetch --target="$CHOST" --locked
+	# LeandrOS: smithay with our patches, from the commit named in Cargo.lock
+	local rev="$(sed -n "s|^source = \"git+https://github.com/smithay/smithay.git?rev=\([0-9a-f]*\)#.*|\1|p" Cargo.lock)"
+	cp -r "${CARGO_HOME:-$HOME/.cargo}"/git/checkouts/smithay-*/"$rev" "$srcdir"/smithay
+	local p; for p in "$srcdir"/smithay-*.diff; do
+		patch -d "$srcdir"/smithay -p1 -i "$p"
+	done
+	sed -i -e "s|^smithay = { git = .*|smithay = { path = \"$srcdir/smithay\" }|" Cargo.toml
+	sed -i -e "\|^source = \"git+https://github.com/smithay/smithay.git?rev=|d" Cargo.lock
+	grep -q "^smithay = { path" Cargo.toml
 }
 
 build() {
@@ -66,4 +78,7 @@ sha512sums="
 cd903ecc72b3a14717433090b0164ea1670e56f2f6d60836bb0b32f866c34a95d9213a9719a2164a35d2bf64c87cca22e4ad57510143a09498fbd3d3809edeff  0001-toplevel-info-weak-window.patch
 1d989d2fc84a6d27478e4c7e2a04a765e238008336f7f79887a7e72c677f87cbbff34801b0819f8eaef2129edb2ba6b8007c1d10f260904939376119f915eb3a  0002-kms-frame-callbacks-while-dpms-off.patch
 f809849667a4284f06929e0f8f1b6220ba639c7167abe6472241061dc6aa0a9661c6b9f0ca32e4b05c8e3618718bd9e34f62b2e9c8aa9907a64a6181c4de570b  0003-idle-inhibit-ignores-powered-off-outputs.patch
+83e95026fec3f7e2f7e0d4b76eaf6bfcd69d232dcc15a7092975f3ee2688ba5eb02a1ab0b548ed25faa75b7f98a8ca88a322236dccfcfe5d75169bd4c5971350  0004-blur-touch-only-the-needed-part-of-each-level.patch
+f8890b4078fd73aa1bca4d5173ea82b2bf269aab20b7c7652f17d8ad128e36abb4fbbb85a50e2a1b12c301836b51fc6bc20e7ec70119cfcd91e78d7106e795c6  smithay-0001-fence-sampled-textures-once-per-frame.diff
+07c62ba1a7c8d11a60eb836962d892d5ecdbeaa6f808d627152ff798d2caa6e59e12746c668c32ee097f077d46b068217aa91c9da8bc936fc4a212d651ccbff2  smithay-0002-scissor-box-of-the-damage.diff
 "
