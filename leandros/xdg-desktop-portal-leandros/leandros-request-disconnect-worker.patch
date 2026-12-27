@@ -1,0 +1,69 @@
+request: run disconnect off the main loop
+
+Backport of upstream commit a337e718702d (Ravi Arnan, "Closes #2093"),
+which is on the main branch after 1.22.0 but not in the 1.22 branch: 1.22.2
+still has the old handler. src/ is called desktop-portal/ upstream.
+
+A handler that shows a permission dialog holds the lock of its request until
+the user answers. on_peer_disconnect took the lock of every request before
+it compared the sender, on the main loop, so any client that left the bus
+meanwhile stopped the portal for all clients. The sender never changes after
+xdp_request_init_invocation, so it is compared without the lock, and the
+owner's own disconnect waits for the lock in a worker thread.
+
+--- a/src/xdp-request.c
++++ b/src/xdp-request.c
+@@ -199,17 +199,15 @@
+ }
+ 
+ static void
+-on_peer_disconnect (XdpContext *context,
+-                    const char *peer,
+-                    gpointer    user_data)
++on_peer_disconnect_in_thread_func (GTask        *task,
++                                   gpointer      source_object,
++                                   gpointer      task_data,
++                                   GCancellable *cancellable)
+ {
+-  XdpRequest *request = XDP_REQUEST (user_data);
++  XdpRequest *request = XDP_REQUEST (source_object);
+ 
+   REQUEST_AUTOLOCK (request);
+ 
+-  if (g_strcmp0 (request->sender, peer) != 0)
+-    return;
+-
+   if (!request->exported)
+     return;
+ 
+@@ -220,6 +218,30 @@
+   xdp_context_unclaim_object_path (request->context, request->id);
+ }
+ 
++static void
++on_peer_disconnect (XdpContext *context,
++                    const char *peer,
++                    gpointer    user_data)
++{
++  XdpRequest *request = XDP_REQUEST (user_data);
++  g_autoptr(GTask) task = NULL;
++
++  /* The sender is fixed for the lifetime of the request, so the peer
++   * check is safe without the lock. This lets the main loop skip the
++   * lock for every disconnect event that is not this request's owner,
++   * which would otherwise stall every portal while a handler holds it. */
++  if (g_strcmp0 (request->sender, peer) != 0)
++    return;
++
++  /* The disconnect sequence needs the lock, but taking it here would
++   * block the main loop if a portal handler is currently holding it
++   * (e.g. open-uri blocking on ShowItems for the full D-Bus timeout).
++   * Run it in a worker thread instead. */
++  task = g_task_new (request, NULL, NULL, NULL);
++  g_task_set_source_tag (task, on_peer_disconnect_in_thread_func);
++  g_task_run_in_thread (task, on_peer_disconnect_in_thread_func);
++}
++
+ gboolean
+ xdp_request_init_invocation (GDBusMethodInvocation  *invocation,
+                              XdpContext             *context,

@@ -1,8 +1,12 @@
 #!/bin/sh
-# LeandrOS delta on Alpine's xdg-desktop-portal APKBUILD (stdin -> stdout), plus leandros-camera-loop-leave.patch:
+# LeandrOS delta on Alpine's xdg-desktop-portal APKBUILD (stdin -> stdout), plus three patches.
+# leandros-camera-loop-leave.patch:
 #   the Camera portal destroyed its PipeWire GSource but never dropped its own reference, so pw_loop_leave() never ran and
 #   pw_main_loop_destroy() freed the loop while the main thread still held its recursive mutex; musl keeps owner mutexes on the
 #   robust list, so the next recursive lock wrote into the unmapped page and the portal died with SIGSEGV.
+# leandros-request-disconnect-worker.patch (upstream a337e71, not in 1.22.2) and leandros-session-disconnect-worker.patch
+#   (upstream cee90b6, in 1.22.2: drop it there): a client that left the bus made the main loop wait for the lock of every
+#   request and session; with a permission dialog open that lock is held until the user answers, and the portal hung for all.
 # Packaging: no document portal (FUSE, unused on LeandrOS), no OpenRC files, no -dbg/-dev/-systemd subpackages, no -Ddebug.
 # (The earlier TEMP_FAILURE_RETRY patch is gone: it fixed 1.22.2 on musl; Alpine's 1.22.1 builds without it.)
 set -eu
@@ -24,7 +28,7 @@ INS2=$(cat <<'X'
 X
 )
 INS2="$INS2" awk '{print} /^\tmv usr\/share\/pkgconfig usr\/lib\/$/ {print ENVIRON["INS2"]}' $tmp > $tmp.2 && mv $tmp.2 $tmp
-add_desc "LeandrOS: Camera portal PipeWire loop-leave fix"
+add_desc "LeandrOS: Camera portal PipeWire loop-leave fix, no main-loop wait on client disconnect"
 need '^arch="aarch64 x86_64"$' '^subpackages="\$pkgname-doc \$pkgname-lang"$' 'rm -f usr/libexec/xdg-document-portal' 'options="!check"'
 ! grep -q 'initd\|_document_portal\|Ddebug\|-openrc\|-systemd\|-dbg' $tmp || { echo "delta.sh: leftover Alpine packaging" >&2; exit 1; }
 cat $tmp
