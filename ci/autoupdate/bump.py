@@ -157,6 +157,7 @@ def bump_follow(pkg, cand, cfg, res):
     text = follow.generate(pkg, commit, aport)
     open(ap, "w").write(text)
     follow.write_ref(pkg, aport, commit)
+    follow.sync_files(pkg, aport, commit)  # Alpine's own patches: abuild checksum needs every local source
     res["reasons"].append("followed Alpine %s at aports %s: %s-r%s" % (aport, commit[:12], C.get_var(text, "pkgver"),
                                                                        C.get_var(text, "_alpine_pkgrel")))
     before = parse_sums(text)

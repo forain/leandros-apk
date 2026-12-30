@@ -1,0 +1,3 @@
+# Alpine aport this recipe follows (ci/autoupdate/follow.py); the APKBUILD is generated from it.
+aport=community/gvfs
+commit=c2733471f3354b7b16ba2bdf352f5c04fcafa399

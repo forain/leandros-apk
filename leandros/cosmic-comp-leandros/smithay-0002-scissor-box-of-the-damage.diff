@@ -1,0 +1,314 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Leandro Forain <forain@gmail.com>
+Date: Fri, 25 Dec 2026 21:39:30 -0300
+Subject: [PATCH 2/2] gles: Limit the scissor box to the damage of every draw
+ call
+
+---
+ src/backend/renderer/gles/mod.rs | 232 +++++++++++++++++++++++++++++++
+ 1 file changed, 232 insertions(+)
+
+diff --git a/src/backend/renderer/gles/mod.rs b/src/backend/renderer/gles/mod.rs
+index c936313..2e77b74 100644
+--- a/src/backend/renderer/gles/mod.rs
++++ b/src/backend/renderer/gles/mod.rs
+@@ -2627,6 +2627,39 @@ impl GlesFrame<'_, '_> {
+         self.tex_program_override = None;
+     }
+ 
++    /// Limits rendering to the bounding box of the quads in `self.renderer.vertices`.
++    ///
++    /// The quads don't cover anything outside of it, but the driver can't know that when recording the
++    /// draw call. Tile-based GPUs load and store all tiles inside of the scissor box, so without this
++    /// even the smallest update costs as much memory bandwidth as redrawing the whole output.
++    fn scissor_to_vertices(&self, matrix: &Mat3) {
++        let mut size = self.size;
++        if let Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270 =
++            self.transform
++        {
++            mem::swap(&mut size.w, &mut size.h);
++        }
++
++        let (x, y, w, h) = scissor_box(matrix, &self.renderer.vertices, size);
++        unsafe {
++            self.renderer.gl.Scissor(x, y, w, h);
++        }
++    }
++
++    /// Reverts [`Self::scissor_to_vertices`].
++    fn reset_scissor(&self) {
++        let mut size = self.size;
++        if let Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270 =
++            self.transform
++        {
++            mem::swap(&mut size.w, &mut size.h);
++        }
++
++        unsafe {
++            self.renderer.gl.Scissor(0, 0, size.w, size.h);
++        }
++    }
++
+     /// Draw a solid color to the current target at the specified destination with the specified color.
+     #[instrument(level = "trace", skip(self), parent = &self.span)]
+     #[profiling::function]
+@@ -2705,6 +2738,8 @@ impl GlesFrame<'_, '_> {
+                 mat.as_ref().as_ptr(),
+             );
+ 
++            self.scissor_to_vertices(&mat);
++
+             gl.EnableVertexAttribArray(self.renderer.solid_program.attrib_vert as u32);
+             gl.BindBuffer(ffi::ARRAY_BUFFER, self.renderer.vbos[0]);
+             gl.VertexAttribPointer(
+@@ -2758,6 +2793,7 @@ impl GlesFrame<'_, '_> {
+ 
+             gl.DisableVertexAttribArray(self.renderer.solid_program.attrib_vert as u32);
+             gl.DisableVertexAttribArray(self.renderer.solid_program.attrib_position as u32);
++            self.reset_scissor();
+         }
+ 
+         Ok(())
+@@ -3038,6 +3074,8 @@ impl GlesFrame<'_, '_> {
+                 uniform.value.set(gl, desc)?;
+             }
+ 
++            self.scissor_to_vertices(&matrix);
++
+             gl.EnableVertexAttribArray(program.attrib_vert as u32);
+             gl.BindBuffer(ffi::ARRAY_BUFFER, self.renderer.vbos[0]);
+             gl.VertexAttribPointer(
+@@ -3100,6 +3138,7 @@ impl GlesFrame<'_, '_> {
+             gl.BindTexture(target, 0);
+             gl.DisableVertexAttribArray(program.attrib_vert as u32);
+             gl.DisableVertexAttribArray(program.attrib_vert_position as u32);
++            self.reset_scissor();
+             drop(scope);
+ 
+             if self.renderer.capabilities.contains(&Capability::Fencing) {
+@@ -3224,6 +3263,8 @@ impl GlesFrame<'_, '_> {
+                 uniform.value.set(gl, desc)?;
+             }
+ 
++            self.scissor_to_vertices(&matrix);
++
+             gl.EnableVertexAttribArray(program.attrib_vert as u32);
+             gl.BindBuffer(ffi::ARRAY_BUFFER, self.renderer.vbos[0]);
+             gl.VertexAttribPointer(
+@@ -3261,6 +3302,7 @@ impl GlesFrame<'_, '_> {
+ 
+             gl.DisableVertexAttribArray(program.attrib_vert as u32);
+             gl.DisableVertexAttribArray(program.attrib_position as u32);
++            self.reset_scissor();
+         }
+ 
+         Ok(())
+@@ -3414,6 +3456,32 @@ impl Drop for GlesFrameGuard<'_, '_, '_> {
+     }
+ }
+ 
++/// Bounding box of quads (x, y, width, height), transformed by `matrix` to clip space, in pixels of a
++/// viewport with the given size.
++fn scissor_box(matrix: &Mat3, quads: &[f32], viewport: Size<i32, Physical>) -> (i32, i32, i32, i32) {
++    let viewport = Vec2::new(viewport.w as f32, viewport.h as f32);
++    let mut min = Vec2::INFINITY;
++    let mut max = Vec2::NEG_INFINITY;
++    for quad in quads.chunks_exact(4) {
++        for (x, y) in [(0., 0.), (1., 0.), (0., 1.), (1., 1.)] {
++            let point = Vec2::new(quad[0] + x * quad[2], quad[1] + y * quad[3]);
++            let pixel = (matrix.transform_point2(point) + 1.) / 2. * viewport;
++            min = min.min(pixel);
++            max = max.max(pixel);
++        }
++    }
++
++    // Be generous to not cut off anything because of the limited precision.
++    let min = (min - 0.5).floor().clamp(Vec2::ZERO, viewport);
++    let max = (max + 0.5).ceil().clamp(min, viewport);
++    (
++        min.x as i32,
++        min.y as i32,
++        (max.x - min.x) as i32,
++        (max.y - min.y) as i32,
++    )
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::build_texture_mat;
+@@ -3631,6 +3699,7 @@ mod tests {
+ mod context_activation_tests {
+     use super::*;
+     use crate::backend::egl::EGLDisplay;
++    use crate::utils::Rectangle;
+ 
+     // Prefer software rendering so the tests can run without a GPU: Mesa offers a software
+     // device even on a machine with no DRM node.
+@@ -3681,4 +3750,167 @@ mod context_activation_tests {
+         unsafe { renderer.egl_context().make_current().unwrap() };
+         assert_eq!(unsafe { renderer.gl.IsTexture(texture_id) }, ffi::FALSE);
+     }
++
++    const TRANSFORMS: [Transform; 8] = [
++        Transform::Normal,
++        Transform::_90,
++        Transform::_180,
++        Transform::_270,
++        Transform::Flipped,
++        Transform::Flipped90,
++        Transform::Flipped180,
++        Transform::Flipped270,
++    ];
++
++    /// Draws a quad with `draw` and returns the changed pixels as (min x, min y, max x, max y, count).
++    fn changed_pixels(
++        renderer: &mut GlesRenderer,
++        transform: Transform,
++        draw: impl FnOnce(&mut super::GlesFrame<'_, '_>),
++    ) -> (i32, i32, i32, i32, usize) {
++        let size = Size::<i32, crate::utils::Buffer>::from((64, 48));
++        let mut target: super::GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, size).unwrap();
++        let mut fb = renderer.bind(&mut target).unwrap();
++        let mut frame = renderer
++            .render(&mut fb, (size.w, size.h).into(), transform)
++            .unwrap();
++        let full = Rectangle::from_size(transform.transform_size(Size::from((size.w, size.h))));
++        frame.draw_solid(full, &[full], Color32F::BLACK).unwrap();
++        draw(&mut frame);
++        frame.finish().unwrap().wait().unwrap();
++
++        let mapping = renderer
++            .copy_framebuffer(&fb, Rectangle::from_size(size), Fourcc::Abgr8888)
++            .unwrap();
++        let pixels = renderer.map_texture(&mapping).unwrap();
++        let mut result = (i32::MAX, i32::MAX, -1, -1, 0);
++        for (i, pixel) in pixels.chunks_exact(4).enumerate() {
++            if pixel[0] != 0 {
++                let (x, y) = (i as i32 % size.w, i as i32 / size.w);
++                result.0 = result.0.min(x);
++                result.1 = result.1.min(y);
++                result.2 = result.2.max(x);
++                result.3 = result.3.max(y);
++                result.4 += 1;
++            }
++        }
++        result
++    }
++
++    #[test]
++    fn small_damage_is_drawn_completely_with_every_transform() {
++        let mut renderer = test_renderer();
++        let texture = renderer
++            .import_memory(
++                &[255u8; 20 * 10 * 4],
++                Fourcc::Argb8888,
++                Size::from((20, 10)),
++                false,
++            )
++            .unwrap();
++        let dest = Rectangle::<i32, Physical>::new((7, 5).into(), (20, 10).into());
++        let damage = [
++            Rectangle::new((1, 2).into(), (3, 4).into()),
++            Rectangle::new((9, 5).into(), (6, 3).into()),
++        ];
++
++        for transform in TRANSFORMS {
++            let solid = changed_pixels(&mut renderer, transform, |frame| {
++                frame
++                    .draw_solid(dest, &damage, Color32F::new(1., 1., 1., 1.))
++                    .unwrap();
++            });
++            let textured = changed_pixels(&mut renderer, transform, |frame| {
++                frame
++                    .render_texture_from_to(
++                        &texture,
++                        Rectangle::from_size((20., 10.).into()),
++                        dest,
++                        &damage,
++                        &[],
++                        Transform::Normal,
++                        1.,
++                        None,
++                        &[],
++                    )
++                    .unwrap();
++            });
++            assert_eq!(solid.4, 3 * 4 + 6 * 3, "{transform:?}");
++            assert_eq!(solid, textured, "{transform:?}");
++        }
++    }
++
++    #[test]
++    fn scissor_box_contains_the_quads_and_little_more() {
++        let viewport = Size::<i32, Physical>::from((100, 50));
++        // y pointing down, as in a frame without a transform
++        let projection = glam::Mat3::from_cols_array(&[0.02, 0., 0., 0., -0.04, 0., -1., 1., 1.]);
++        let (x, y, w, h) = scissor_box(&projection, &[10., 5., 20., 10., 40., 5., 1., 1.], viewport);
++        assert!((8..=10).contains(&x) && (41..=43).contains(&(x + w)));
++        assert!((33..=35).contains(&y) && (45..=47).contains(&(y + h)));
++        // everything outside
++        let (_, _, w, h) = scissor_box(&projection, &[200., 5., 20., 10.], viewport);
++        assert_eq!(w * h, 0);
++    }
++
++    #[test]
++    fn sampled_textures_are_released_with_the_frame() {
++        let mut renderer = test_renderer();
++        let texture = renderer
++            .import_memory(&[255u8; 4], Fourcc::Argb8888, Size::from((1, 1)), false)
++            .unwrap();
++        for _ in 0..2 {
++            changed_pixels(&mut renderer, Transform::Normal, |frame| {
++                for x in 0..3 {
++                    let dest = Rectangle::new((x, 0).into(), (1, 1).into());
++                    frame
++                        .render_texture_at(&texture, dest.loc, 1, 1., Transform::Normal, &[dest], &[], 1.)
++                        .unwrap();
++                }
++            });
++            // Would block forever with reads left behind.
++            renderer
++                .update_memory(&texture, &[128u8; 4], Rectangle::from_size((1, 1).into()))
++                .unwrap();
++        }
++    }
++
++    #[test]
++    fn threads_sample_and_update_the_same_textures() {
++        let mut renderer = test_renderer();
++        let [first, second] = [(); 2].map(|_| {
++            EGLContext::new_shared(renderer.egl_context().display(), renderer.egl_context()).unwrap()
++        });
++        let textures: Vec<_> = (0..2)
++            .map(|_| {
++                renderer
++                    .import_memory(&[255u8; 4], Fourcc::Argb8888, Size::from((1, 1)), false)
++                    .unwrap()
++            })
++            .collect();
++        renderer.egl_context().unbind().unwrap();
++
++        let work = |context: EGLContext, textures: Vec<super::GlesTexture>| {
++            let mut renderer = unsafe { GlesRenderer::new(context) }.unwrap();
++            for i in 0..200 {
++                changed_pixels(&mut renderer, Transform::Normal, |frame| {
++                    for texture in textures.iter().chain(&textures) {
++                        let dest = Rectangle::from_size((1, 1).into());
++                        frame
++                            .render_texture_at(texture, dest.loc, 1, 1., Transform::Normal, &[dest], &[], 1.)
++                            .unwrap();
++                    }
++                });
++                renderer
++                    .update_memory(&textures[i % 2], &[255u8; 4], Rectangle::from_size((1, 1).into()))
++                    .unwrap();
++            }
++            renderer.egl_context().unbind().unwrap();
++        };
++        let reversed = textures.iter().rev().cloned().collect();
++        std::thread::scope(|scope| {
++            scope.spawn(move || work(second, reversed));
++            scope.spawn(move || work(first, textures));
++        });
++    }
+ }

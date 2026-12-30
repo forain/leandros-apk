@@ -1,31 +1,39 @@
 #!/bin/sh
 # ci/publish.sh -- runs INSIDE alpine:edge, repo mounted at /w, new packages in /w/in/<arch>/*.apk.
-# Merges them with the live tree ($PAGES_URL), prunes to the newest 3 versions per package, writes a signed
+# Merges them with the live tree ($PAGES_URL), prunes old versions, writes a signed
 # APKINDEX.tar.gz per arch and assembles the static site in /w/site. Needs ABUILD_PRIVKEY + ABUILD_KEYNAME.
-# Retention: newest $KEEP versions per package PLUS every version pinned by the main repo's ports/alpine/*.lock
-# PLUS anything built in the last $KEEP_DAYS days. If the locks cannot be fetched nothing is pruned.
+# Retention: newest $KEEP versions per package PLUS every version that a ports/alpine/*lock file of the main repo pinned
+# at any time in the last $PIN_DAYS days, so that those commits can still be built. If the locks cannot be fetched
+# nothing is pruned.
 # PUBLISH_DRY=1 prints the prune list and exits without signing (no key needed). GITHUB_SHA is recorded in
 # site/published-commit.txt so the build plan can diff against what is actually published.
-set -eu
+set -euo pipefail
 : "${PAGES_URL:?}"
 if [ -z "${PUBLISH_DRY:-}" ]; then : "${ABUILD_PRIVKEY:?}" "${ABUILD_KEYNAME:?}"; fi
-KEEP=3
-KEEP_DAYS=30
-LOCK_URL=${LOCK_URL:-https://raw.githubusercontent.com/forain/leandros/main/ports/alpine}
-apk add -q alpine-sdk curl openssl
+KEEP=1
+PIN_DAYS=30
+MAX_MB=900   # GitHub Pages allows 1 GB
+MAIN_REPO=${MAIN_REPO:-https://github.com/forain/leandros}
+apk add -q alpine-sdk coreutils curl git openssl   # coreutils: busybox sort has no version order
 mkdir -p /root/.abuild /etc/apk/keys
 if [ -z "${PUBLISH_DRY:-}" ]; then
   (umask 077; printf '%s\n' "$ABUILD_PRIVKEY" > "/root/.abuild/$ABUILD_KEYNAME")
 fi
 cp /w/keys/*.pub /etc/apk/keys/
-PINNED=/tmp/pinned.txt; : > "$PINNED"; LOCKS_OK=1
-for l in x86_64 aarch64; do
-  if curl -fsSL "$LOCK_URL/$l.lock" -o /tmp/l.lock; then
-    awk '$1=="pkg" && $4=="leandros"{print $2"-"$3".apk"}' /tmp/l.lock >> "$PINNED"
-  else echo "cannot fetch $l.lock: pruning disabled"; LOCKS_OK=0; fi
-done
-sort -u -o "$PINNED" "$PINNED"; echo "pinned by main locks: $(wc -l < "$PINNED")"
-NOW=$(date +%s)
+PINNED=/tmp/pinned.txt; : > "$PINNED"; LOCKS_OK=0
+pins() { awk '$1=="pkg" && $4=="leandros"{print $2"-"$3".apk"}' >> "$PINNED"; }
+M=/tmp/main.git; rm -rf "$M"
+if git clone -q --bare --filter=blob:none --single-branch --branch main "$MAIN_REPO" "$M"; then
+  # the locks of today, and each version of a lock that a commit of the last $PIN_DAYS days made or replaced
+  { git -C "$M" ls-tree main ports/alpine/ | awk '$4 ~ /lock$/{print $3}'
+    git -C "$M" log -m --since="$PIN_DAYS days ago" --format= --raw --no-abbrev main -- 'ports/alpine/*lock' | awk '{print $3; print $4}'
+  } | grep -v '^0*$' | sort -u > /tmp/blobs.txt
+  LOCKS_OK=1
+  while read -r b; do git -C "$M" cat-file blob "$b" > /tmp/l.lock || { LOCKS_OK=0; break; }; pins < /tmp/l.lock; done < /tmp/blobs.txt
+fi
+[ -s "$PINNED" ] || LOCKS_OK=0
+[ "$LOCKS_OK" = 1 ] || echo "cannot read the locks of the main repo: pruning disabled"
+sort -u -o "$PINNED" "$PINNED"; echo "pinned by main locks in the last $PIN_DAYS days: $(wc -l < "$PINNED")"
 rm -rf /w/site; mkdir -p /w/site/keys
 for a in $(ls /w/in | grep -v '^distfiles$'); do
   D="/w/site/edge/leandros/$a"; mkdir -p "$D"
@@ -43,11 +51,11 @@ for a in $(ls /w/in | grep -v '^distfiles$'); do
   # withdrawn builds (ci/withdrawn.txt) are never served, whether live or freshly built
   if [ -f /w/ci/withdrawn.txt ]; then grep -v '^[[:space:]]*#' /w/ci/withdrawn.txt | while read -r f; do [ -z "$f" ] || { [ ! -e "$D/$f" ] || echo "withdrawn $f"; rm -f "$D/$f"; }; done; fi
   cd "$D"
-  # prune: newest $KEEP versions per package, minus pinned (main locks) and recent (< $KEEP_DAYS days) ones
+  # prune: all but the newest $KEEP versions per package, minus the pinned ones
   apk index -q -o /tmp/unsigned.tar.gz ./*.apk
   if [ "$LOCKS_OK" = 1 ]; then
-    tar xzOf /tmp/unsigned.tar.gz APKINDEX | awk '/^P:/{p=substr($0,3)} /^V:/{v=substr($0,3)} /^t:/{t=substr($0,3)} /^$/{if(p!="")print p, v, (t==""?0:t); p="";v="";t=""}' | sort -k1,1 -k2,2V |
-      awk -v keep=$KEEP -v now=$NOW -v days=$KEEP_DAYS '{n[$1]++; v[$1,n[$1]]=$2; t[$1,n[$1]]=$3} END{for(p in n) for(i=1;i<=n[p]-keep;i++) if (now-t[p,i] > days*86400) print p"-"v[p,i]".apk"}' |
+    tar xzOf /tmp/unsigned.tar.gz APKINDEX | awk '/^P:/{p=substr($0,3)} /^V:/{v=substr($0,3)} /^$/{if(p!="")print p, v; p="";v=""}' | sort -k1,1 -k2,2V |
+      awk -v keep=$KEEP '{n[$1]++; v[$1,n[$1]]=$2;} END{for(p in n) for(i=1;i<=n[p]-keep;i++) print p"-"v[p,i]".apk"}' |
       while read -r f; do
         if grep -qxF "$f" "$PINNED"; then echo "kept (pinned by main) $f"; else rm -f "$f"; echo "pruned $f"; fi
       done
@@ -55,7 +63,7 @@ for a in $(ls /w/in | grep -v '^distfiles$'); do
   [ -z "${PUBLISH_DRY:-}" ] || { cd /w; continue; }
   apk index -q -o APKINDEX.tar.gz ./*.apk
   abuild-sign -k "/root/.abuild/$ABUILD_KEYNAME" APKINDEX.tar.gz
-  tar tzf APKINDEX.tar.gz | head -1
+  tar tzf APKINDEX.tar.gz | sed -n 1p
   cd /w
 done
 [ -z "${PUBLISH_DRY:-}" ] || { echo "dry run: stopping before signing"; exit 0; }
@@ -70,5 +78,5 @@ Source code: <a href="SOURCES.md">SOURCES.md</a>.</p>
 H
 ls /w/site/keys > /w/site/keys/index.txt
 SIZE=$(du -sm /w/site | cut -f1); echo "site size: ${SIZE} MB"
-[ "$SIZE" -lt 800 ] || { echo "site over 800 MB"; exit 1; }
+[ "$SIZE" -lt "$MAX_MB" ] || { echo "site over $MAX_MB MB"; exit 1; }
 chmod -R a+rX /w/site

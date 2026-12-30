@@ -5,13 +5,13 @@ maintainer="team/alpine-desktop <achill@achill.org>"
 _pkgname=xdg-desktop-portal
 pkgname=xdg-desktop-portal-leandros
 pkgver=1.22.1
-pkgrel=1
+pkgrel=2
 _alpine_pkgrel=0
 provides="xdg-desktop-portal=$pkgver-r$_alpine_pkgrel"
 replaces="xdg-desktop-portal"
 provider_priority=100
 # NOTE: Upgrade only to even-numbered versions (e.g. 1.18.x, 1.20.x)!
-pkgdesc="Desktop integration portal (LeandrOS: Camera portal PipeWire loop-leave fix)"
+pkgdesc="Desktop integration portal (LeandrOS: Camera portal PipeWire loop-leave fix, no main-loop wait on client disconnect)"
 url="https://github.com/flatpak/xdg-desktop-portal"
 arch="aarch64 x86_64"
 license="LGPL-2.1-or-later"
@@ -43,6 +43,8 @@ builddir="$srcdir/$_pkgname-$pkgver"
 source="
 	https://github.com/flatpak/xdg-desktop-portal/releases/download/$pkgver/xdg-desktop-portal-$pkgver.tar.xz
 	leandros-camera-loop-leave.patch
+	leandros-request-disconnect-worker.patch
+	leandros-session-disconnect-worker.patch
 "
 # check: requires geoclue to be running as a system service.
 options="!check"
@@ -79,4 +81,6 @@ package() {
 sha512sums="
 c37319e84d8830e19e1fe4dd21d909c2fd9d7a9deb2720d3f83d33bbe00bac4c22e49018c1c8be0d0c4c038a9a236748ba03c73d2f1351de7bf9ad4fbffee4c8  xdg-desktop-portal-1.22.1.tar.xz
 8fd6cda048bda51faa3853d7fe94706631b12a71b18475940aff1a95922a5d44fbf73b3146b97ec3869e01e9c643f70178fd350c8692ea0d0e64705cc0004a8d  leandros-camera-loop-leave.patch
+4a5de239b852b497fc9f7dcbc8d4529318fa4bdd06661bcdfc816f2475b6daaf60045573195c69c322e472025e6ed14a4f672d2d7ad5a9a5ba258caffda4f093  leandros-request-disconnect-worker.patch
+4f5743078299d78bdedc336d897023dcdc0351e8f721bc849fa349c64673672b76c69bede6992c20f1a3754251b8c5f922f266f25854cf7409e10def8cb2363c  leandros-session-disconnect-worker.patch
 "

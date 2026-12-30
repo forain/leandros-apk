@@ -1,0 +1,69 @@
+From: Leandro Forain
+Subject: [PATCH] v3d: copy a linear blit source with the TFU, not with the CPU
+
+The texture units cannot read raster images, so v3d_render_blit() first makes
+a tiled copy of a linear source. It used util_resource_copy_region(), which
+maps both images: the CPU waits until the GPU has finished the source, and then
+copies the whole image, about 10 ms for 1920x1080 on a Raspberry Pi 5.
+
+Scan-out buffers are linear, so every glBlitFramebuffer() from the screen of a
+compositor paid for that, however small the blitted area. cosmic-comp does one
+for each blurred element (panel, dock) in every frame.
+
+The TFU makes the same copy on the GPU, in order with the other jobs. The
+shadow textures of linear client buffers are already made that way.
+
+diff --git a/src/gallium/drivers/v3d/v3d_blit.c b/src/gallium/drivers/v3d/v3d_blit.c
+index fab3049..1c18cbb 100644
+--- a/src/gallium/drivers/v3d/v3d_blit.c
++++ b/src/gallium/drivers/v3d/v3d_blit.c
+@@ -84,6 +84,9 @@ v3d_blitter_save(struct v3d_context *v3d, enum v3d_blitter_op op)
+         }
+ }
+ 
++static void
++v3d_tfu_blit(struct pipe_context *pctx, struct pipe_blit_info *info);
++
+ static void
+ v3d_render_blit(struct pipe_context *ctx, struct pipe_blit_info *info)
+ {
+@@ -119,11 +122,34 @@ v3d_render_blit(struct pipe_context *ctx, struct pipe_blit_info *info)
+                         mesa_loge("Failed to create tiled blit temp");
+                         return;
+                 }
+-                ctx->resource_copy_region(ctx,
+-                                          tiled, 0,
+-                                          0, 0, 0,
+-                                          info->src.resource, info->src.level,
+-                                          &box);
++                /* Let the TFU make the copy. resource_copy_region() maps both
++                 * resources: it waits for the GPU to finish the source, and
++                 * then copies all of it with the CPU.
++                 */
++                struct pipe_blit_info copy = {
++                        .mask = util_format_get_mask(tmpl.format),
++                        .src = {
++                                .resource = info->src.resource,
++                                .level = info->src.level,
++                                .box = box,
++                                .format = tmpl.format,
++                        },
++                        .dst = {
++                                .resource = tiled,
++                                .level = 0,
++                                .box = box,
++                                .format = tmpl.format,
++                        },
++                };
++                v3d_tfu_blit(ctx, &copy);
++                if (copy.mask) {
++                        ctx->resource_copy_region(ctx,
++                                                  tiled, 0,
++                                                  0, 0, 0,
++                                                  info->src.resource,
++                                                  info->src.level,
++                                                  &box);
++                }
+                 info->src.level = 0;
+                 info->src.resource = tiled;
+         }

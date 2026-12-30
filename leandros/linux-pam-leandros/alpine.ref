@@ -1,0 +1,3 @@
+# Alpine aport this recipe follows (ci/autoupdate/follow.py); the APKBUILD is generated from it.
+aport=main/linux-pam
+commit=bb820a40fff5138bf6fe1e0d366635a82aab18ee
