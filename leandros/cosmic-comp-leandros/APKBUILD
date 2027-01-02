@@ -7,7 +7,7 @@ pkgname=cosmic-comp-leandros
 pkgver=1.12.0
 _upstreamver="${pkgver/_beta/-beta.}"
 _upstreamver="${_upstreamver/_p/.}"
-pkgrel=3
+pkgrel=4
 _alpine_pkgrel=1
 provides="cosmic-comp=$pkgver-r$_alpine_pkgrel"
 replaces="cosmic-comp"
@@ -42,6 +42,7 @@ source="
 	0003-idle-inhibit-ignores-powered-off-outputs.patch
 	0004-blur-touch-only-the-needed-part-of-each-level.patch
 	0005-corner-radius-reduce-instead-of-error.patch
+	0006-render-margin-follows-the-refresh-rate.patch
 	smithay-0001-fence-sampled-textures-once-per-frame.diff
 	smithay-0002-scissor-box-of-the-damage.diff
 "
@@ -81,6 +82,7 @@ cd903ecc72b3a14717433090b0164ea1670e56f2f6d60836bb0b32f866c34a95d9213a9719a2164a
 f809849667a4284f06929e0f8f1b6220ba639c7167abe6472241061dc6aa0a9661c6b9f0ca32e4b05c8e3618718bd9e34f62b2e9c8aa9907a64a6181c4de570b  0003-idle-inhibit-ignores-powered-off-outputs.patch
 83e95026fec3f7e2f7e0d4b76eaf6bfcd69d232dcc15a7092975f3ee2688ba5eb02a1ab0b548ed25faa75b7f98a8ca88a322236dccfcfe5d75169bd4c5971350  0004-blur-touch-only-the-needed-part-of-each-level.patch
 1a0ec35fc85811f797577071b87efd72fbdb35a2b3c6fbd33a9abb994677df8f463b2d0ea30a282e3b4b34212b93b7159437f7e220449e9c180879cb649b95ff  0005-corner-radius-reduce-instead-of-error.patch
+12d4598b586a7ff69e98e516b7f51bf40ed36ebcc22e14705edd3c8bfcaa5dca8f76329e6cc7ae997469fc5c412c8bbc32b0a2446deb290460cc1354b7fd0ce3  0006-render-margin-follows-the-refresh-rate.patch
 f8890b4078fd73aa1bca4d5173ea82b2bf269aab20b7c7652f17d8ad128e36abb4fbbb85a50e2a1b12c301836b51fc6bc20e7ec70119cfcd91e78d7106e795c6  smithay-0001-fence-sampled-textures-once-per-frame.diff
 07c62ba1a7c8d11a60eb836962d892d5ecdbeaa6f808d627152ff798d2caa6e59e12746c668c32ee097f077d46b068217aa91c9da8bc936fc4a212d651ccbff2  smithay-0002-scissor-box-of-the-damage.diff
 "

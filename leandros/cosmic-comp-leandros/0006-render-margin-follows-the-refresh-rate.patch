@@ -1,0 +1,61 @@
+render margin: follow the refresh rate
+
+A frame was started so late that only 3 ms were left between the expected end
+of the drawing and the next refresh. With a 1080p60 video about one picture in
+twelve came too late and was shown a refresh later.
+
+The margin is now 30 % of a refresh and at least 3 ms, which makes 5 ms at
+60 Hz. Late pictures fell from about 8 % to 1-2 %, for about 2 ms more delay
+from input to screen. COSMIC_RENDER_MARGIN_US (up to 15000) sets a fixed value.
+
+diff --git a/src/backend/kms/surface/timings.rs b/src/backend/kms/surface/timings.rs
+index d2bc5ef..d601fae 100644
+--- a/src/backend/kms/surface/timings.rs
++++ b/src/backend/kms/surface/timings.rs
+@@ -6,7 +6,23 @@ use smithay::{
+ };
+ use tracing::{debug, error};
+ 
+-const BASE_SAFETY_MARGIN: Duration = Duration::from_millis(3);
++const MIN_SAFETY_MARGIN: Duration = Duration::from_millis(3);
++
++/// Time kept between the end of our submission and the presentation, for the GPU to finish the frame.
++/// The submit time covers only the CPU side, so a fixed 3 ms loses frames at 60 Hz as soon as clients
++/// keep the GPU busy. Takes 30 % of a refresh (5 ms at 60 Hz), at least 3 ms.
++/// `COSMIC_RENDER_MARGIN_US` sets a fixed value.
++fn safety_margin(refresh_interval_ns: u64) -> Duration {
++    static FIXED: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
++    FIXED
++        .get_or_init(|| {
++            let us = std::env::var("COSMIC_RENDER_MARGIN_US").ok()?.parse::<u64>().ok()?;
++            Some(Duration::from_micros(us.min(15_000)))
++        })
++        .unwrap_or_else(|| {
++            MIN_SAFETY_MARGIN.max(Duration::from_nanos(refresh_interval_ns / 10 * 3))
++        })
++}
+ const SAMPLE_TIME_WINDOW: usize = 5;
+ 
+ pub struct Timings {
+@@ -357,7 +373,7 @@ impl Timings {
+                 avg_submittime
+             } else {
+                 baseline
+-            } + BASE_SAFETY_MARGIN,
++            } + safety_margin(min_refresh_interval_ns),
+         );
+ 
+         now >= deadline
+@@ -382,10 +398,10 @@ impl Timings {
+         }
+ 
+         let Some(avg_submittime) = self.avg_submittime(SAMPLE_TIME_WINDOW) else {
+-            return estimated_presentation_time.saturating_sub(baseline + BASE_SAFETY_MARGIN);
++            return estimated_presentation_time.saturating_sub(baseline + safety_margin(refresh_interval.get()));
+         };
+ 
+-        let margin = avg_submittime + BASE_SAFETY_MARGIN;
++        let margin = avg_submittime + safety_margin(refresh_interval.get());
+         estimated_presentation_time.saturating_sub(margin)
+     }
+ }
