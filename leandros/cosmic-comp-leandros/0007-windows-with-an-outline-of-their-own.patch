@@ -1,0 +1,303 @@
+shell: windows with an outline of their own keep their size and get no border
+
+With clip_floating_windows (the default) every floating window was told that it
+is tiled. winit ignores the resize requests of a tiled window, so a player with
+a Winamp skin never grew for its equalizer or playlist. A client that resized
+itself anyway was asked for its first size again by the next configure, e.g. a
+focus change. The border, shadow, rounding and focus indicator followed the
+rectangle of the window, far outside a skin that is not one.
+
+A floating window now counts as shaped when it decorates itself, allows one size
+only, declares no part of itself opaque and did not ask for rounded corners. It
+is not told that it is tiled, gets none of these decorations, and the size it
+commits becomes the size of the next configure. It stays shaped while it lifts
+the fixed size for an interactive resize. All other windows are unchanged.
+
+diff --git a/src/shell/element/mod.rs b/src/shell/element/mod.rs
+index c7e799b..6f9f1fd 100644
+--- a/src/shell/element/mod.rs
++++ b/src/shell/element/mod.rs
+@@ -348,6 +348,14 @@ impl CosmicMapped {
+         }
+     }
+ 
++    /// Whether this is a floating window with an outline of its own, see [`CosmicSurface::is_shaped`]
++    pub fn is_shaped(&self) -> bool {
++        match &self.element {
++            CosmicMappedInternal::Window(w) => w.is_shaped(),
++            _ => false,
++        }
++    }
++
+     pub fn is_tiled(&self, pending: bool) -> Option<bool> {
+         let window = match &self.element {
+             CosmicMappedInternal::Stack(s) => s.active(),
+diff --git a/src/shell/element/surface.rs b/src/shell/element/surface.rs
+index 8dfefcc..f430069 100644
+--- a/src/shell/element/surface.rs
++++ b/src/shell/element/surface.rs
+@@ -25,7 +25,7 @@ use smithay::{
+         renderer::{
+             ImportAll, Renderer, buffer_has_alpha,
+             element::{Kind, RenderElementStates, surface::KindEvaluation},
+-            utils::RendererSurfaceStateUserData,
++            utils::{RendererSurfaceStateUserData, with_renderer_surface_state},
+         },
+     },
+     desktop::{
+@@ -466,6 +466,66 @@ impl CosmicSurface {
+         }
+     }
+ 
++    /// Whether the client draws a window whose outline need not be a rectangle, such as a skinned
++    /// player: it decorates itself, allows one size only, declares no part of itself opaque and
++    /// did not ask for rounded corners. `was` keeps this through an interactive resize, for which
++    /// clients lift the fixed size.
++    pub fn is_shaped(&self, was: bool) -> bool {
++        let WindowSurface::Wayland(toplevel) = self.0.underlying_surface() else {
++            return false;
++        };
++        if !self.is_decorated(false) {
++            return false;
++        }
++        let surface = toplevel.wl_surface();
++        // Not inside `with_states` below: it takes the surface's lock as well.
++        let size = self.0.geometry().size;
++        let transparent = with_renderer_surface_state(surface, |state| {
++            state.buffer().is_some() && state.opaque_regions().is_none_or(|r| r.is_empty())
++        })
++        .unwrap_or(false);
++        transparent
++            && with_states(surface, |states| {
++                let (min, max) = {
++                    let mut guard = states.cached_state.get::<SurfaceCachedState>();
++                    (guard.current().min_size, guard.current().max_size)
++                };
++                (was || (min == max && min.w > 0 && min.h > 0))
++                    && surface_corners(states, size).is_none()
++            })
++    }
++
++    /// Takes over the size a floating client gave itself. Otherwise the next configure, e.g. for a
++    /// focus change, asks for the previous size again and undoes the resize.
++    pub fn adopt_committed_size(&self) {
++        let WindowSurface::Wayland(toplevel) = self.0.underlying_surface() else {
++            return;
++        };
++        let size = self.0.geometry().size;
++        if size.w <= 0
++            || size.h <= 0
++            || self.is_maximized(true)
++            || self.is_fullscreen(true)
++            || self.is_resizing(true).unwrap_or(false)
++            || !self.latest_size_committed()
++            || self.pending_size() == Some(size)
++        {
++            return;
++        }
++        toplevel.with_pending_state(|state| state.size = Some(size));
++        if let Some(geo) = self
++            .0
++            .user_data()
++            .get_or_insert_threadsafe(GlobalGeometry::default)
++            .0
++            .lock()
++            .unwrap()
++            .as_mut()
++        {
++            geo.size = size.as_global();
++        }
++    }
++
+     pub fn is_fullscreen(&self, pending: bool) -> bool {
+         match self.0.underlying_surface() {
+             WindowSurface::Wayland(toplevel) => with_toplevel_state(toplevel, pending, |state| {
+diff --git a/src/shell/element/window.rs b/src/shell/element/window.rs
+index 7550210..768884c 100644
+--- a/src/shell/element/window.rs
++++ b/src/shell/element/window.rs
+@@ -90,6 +90,7 @@ pub struct CosmicWindowInternal {
+     pointer_entered: Option<Focus>,
+     last_title: String,
+     tiled: bool,
++    shaped: bool,
+     theme: cosmic::Theme,
+     appearance_conf: AppearanceConfig,
+ }
+@@ -172,6 +173,12 @@ impl CosmicWindowInternal {
+         self.tiled
+     }
+ 
++    /// returns if the window is floating and draws its own, not necessarily rectangular, outline.
++    /// Such a window gets no border, shadow, rounding or focus indicator.
++    pub fn is_shaped(&self) -> bool {
++        self.shaped && !self.tiled
++    }
++
+     fn has_tiled_state(&self) -> bool {
+         self.window.is_tiled(false).unwrap_or(false)
+     }
+@@ -189,8 +196,9 @@ impl CosmicWindow {
+         let last_title = window.title();
+         theme.transparent = theme.cosmic().frosted_windows;
+ 
++        let shaped = window.is_shaped(false);
+         if appearance.clip_floating_windows {
+-            window.set_tiled(true);
++            window.set_tiled(!shaped);
+         }
+ 
+         CosmicWindow(IcedElement::new(
+@@ -200,6 +208,7 @@ impl CosmicWindow {
+                 pointer_entered: None,
+                 last_title,
+                 tiled: false,
++                shaped,
+                 theme: theme.clone(),
+                 appearance_conf: appearance,
+             },
+@@ -245,6 +254,18 @@ impl CosmicWindow {
+             if &p.window == surface {
+                 p.window.0.on_commit();
+                 geo = Some(p.window.geometry());
++
++                let shaped = p.window.is_shaped(p.shaped);
++                if shaped != p.shaped {
++                    p.shaped = shaped;
++                    if p.appearance_conf.clip_floating_windows {
++                        p.window.set_tiled(p.tiled || !shaped);
++                        p.window.send_configure();
++                    }
++                }
++                if p.is_shaped() {
++                    p.window.adopt_committed_size();
++                }
+             }
+         });
+         if let Some(geo) = geo {
+@@ -358,7 +379,7 @@ impl CosmicWindow {
+         };
+ 
+         self.0.with_program(|p| {
+-            let frosted = if p.theme.cosmic().frosted_windows {
++            let frosted = if p.theme.cosmic().frosted_windows && !p.is_shaped() {
+                 (p.theme.cosmic().frosted as u8 + 1) as usize
+             } else {
+                 0
+@@ -407,7 +428,7 @@ impl CosmicWindow {
+                 p.appearance_conf.clip_floating_windows || has_ssd
+             };
+ 
+-            if !should_draw_shadow {
++            if !should_draw_shadow || p.is_shaped() {
+                 return None;
+             }
+             let mut radii = p
+@@ -470,20 +491,22 @@ impl CosmicWindow {
+         R: AsGlowRenderer,
+         R::TextureId: Send + Clone + 'static,
+     {
+-        let (has_ssd, is_tiled, is_maximized, mut radii, appearance) = self.0.with_program(|p| {
+-            (
+-                p.has_ssd(false),
+-                p.is_tiled(),
+-                p.window.is_maximized(false),
+-                p.theme
+-                    .cosmic()
+-                    .radius_s()
+-                    .map(|x| if x < 4.0 { x } else { x + 4.0 })
+-                    .map(|x| x.round() as u8),
+-                p.appearance_conf,
+-            )
+-        });
+-        let clip = ((!is_tiled && appearance.clip_floating_windows)
++        let (has_ssd, is_tiled, is_shaped, is_maximized, mut radii, appearance) =
++            self.0.with_program(|p| {
++                (
++                    p.has_ssd(false),
++                    p.is_tiled(),
++                    p.is_shaped(),
++                    p.window.is_maximized(false),
++                    p.theme
++                        .cosmic()
++                        .radius_s()
++                        .map(|x| if x < 4.0 { x } else { x + 4.0 })
++                        .map(|x| x.round() as u8),
++                    p.appearance_conf,
++                )
++            });
++        let clip = ((!is_tiled && !is_shaped && appearance.clip_floating_windows)
+             || (is_tiled && appearance.clip_tiled_windows))
+             && !is_maximized;
+         if has_ssd && !clip {
+@@ -541,7 +564,7 @@ impl CosmicWindow {
+                 radii[0] = 0;
+                 radii[1] = 0;
+             }
+-            let frosted = if p.theme.cosmic().frosted_windows {
++            let frosted = if p.theme.cosmic().frosted_windows && !p.is_shaped() {
+                 (p.theme.cosmic().frosted as u8 + 1) as usize
+             } else {
+                 0
+@@ -593,7 +616,7 @@ impl CosmicWindow {
+             if p.appearance_conf != *appearance {
+                 p.appearance_conf = *appearance;
+                 if appearance.clip_floating_windows {
+-                    p.window.set_tiled(true);
++                    p.window.set_tiled(p.tiled || !p.shaped);
+                 } else if !p.tiled {
+                     p.window.set_tiled(false);
+                 }
+@@ -632,18 +655,24 @@ impl CosmicWindow {
+     pub fn set_tiled(&self, tiled: bool) {
+         self.0.with_program(|p| {
+             p.tiled = tiled;
+-            if !p.appearance_conf.clip_floating_windows {
++            if p.appearance_conf.clip_floating_windows {
++                p.window.set_tiled(tiled || !p.shaped);
++            } else {
+                 p.window.set_tiled(tiled);
+             }
+         });
+     }
+ 
++    pub fn is_shaped(&self) -> bool {
++        self.0.with_program(|p| p.is_shaped())
++    }
++
+     pub fn corner_radius(&self, geometry_size: Size<i32, Logical>, default_radius: u8) -> [u8; 4] {
+         self.0.with_program(|p| {
+             let has_ssd = p.has_ssd(false);
+             let is_tiled = p.is_tiled();
+ 
+-            let clip = ((!is_tiled && p.appearance_conf.clip_floating_windows)
++            let clip = ((!is_tiled && !p.is_shaped() && p.appearance_conf.clip_floating_windows)
+                 || (is_tiled && p.appearance_conf.clip_tiled_windows))
+                 && !p.window.is_maximized(false);
+             let round = (!is_tiled || p.appearance_conf.clip_tiled_windows)
+diff --git a/src/shell/grabs/moving.rs b/src/shell/grabs/moving.rs
+index d8b2dde..4cb3a3d 100644
+--- a/src/shell/grabs/moving.rs
++++ b/src/shell/grabs/moving.rs
+@@ -152,7 +152,7 @@ impl MoveGrabState {
+             .element()
+             .corner_radius(window_geo.size, self.indicator_thickness);
+ 
+-        if self.indicator_thickness > 0 {
++        if self.indicator_thickness > 0 && !self.window.is_shaped() {
+             push(
+                 IndicatorShader::focus_element(
+                     renderer,
+diff --git a/src/shell/layout/floating/mod.rs b/src/shell/layout/floating/mod.rs
+index da54445..d3c59c2 100644
+--- a/src/shell/layout/floating/mod.rs
++++ b/src/shell/layout/floating/mod.rs
+@@ -1677,7 +1677,7 @@ impl FloatingLayout {
+                     );
+                 }
+ 
+-                if indicator_thickness > 0 {
++                if indicator_thickness > 0 && !elem.is_shaped() {
+                     let element = IndicatorShader::focus_element(
+                         renderer,
+                         Key::Window(Usage::FocusIndicator, elem.key()),
