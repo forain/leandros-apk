@@ -1,0 +1,15 @@
+# Our own program: a pushed tag vX.Y.Z is packaged and published once build and tests pass.
+[upstream]
+kind = "github-tags"
+repo = "forain/llocate"
+regex = '^v(\d+\.\d+\.\d+)$'
+
+[recipe]
+var = "pkgver"
+
+[policy]
+mode = "auto"
+auto_levels = ["patch", "minor", "major"]
+
+[pin]
+skip = []
