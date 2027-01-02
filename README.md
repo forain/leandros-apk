@@ -40,6 +40,8 @@ signatures by it.
 - `.github/workflows/build.yml`: PRs build with a throwaway key; pushes to `main` build with the real key (GitHub
   Environment `publish`, main only), then assemble the signed index per arch and deploy to Pages. Source tarballs
   are archived in the Release `distfiles`.
+- Only changed packages are built: `ci/plan.sh` maps changed files to packages (a recipe or its smoke test to that package,
+  the build and publish scripts to one small canary). To build everything, run the `build` workflow with an empty `pkgs`.
 - Only `actions/*` actions, pinned by commit SHA, kept current by Dependabot.
 
 Add a package: create `leandros/<name>/APKBUILD` (with `sha512sums`), open a PR, merge after CI is green.
