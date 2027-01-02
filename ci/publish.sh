@@ -34,15 +34,22 @@ fi
 [ -s "$PINNED" ] || LOCKS_OK=0
 [ "$LOCKS_OK" = 1 ] || echo "cannot read the locks of the main repo: pruning disabled"
 sort -u -o "$PINNED" "$PINNED"; echo "pinned by main locks in the last $PIN_DAYS days: $(wc -l < "$PINNED")"
+# Pages answers some requests with a 503: try again (--retry covers timeouts, 408, 429 and 5xx)
+fetch() { curl -sSL --retry 6 --retry-connrefused --retry-max-time 300 "$@"; }
 rm -rf /w/site; mkdir -p /w/site/keys
 for a in $(ls /w/in | grep -v '^distfiles$'); do
   D="/w/site/edge/leandros/$a"; mkdir -p "$D"
-  # live tree: every package listed in the current index
-  if curl -fsSL -o /tmp/live.tar.gz "$PAGES_URL/edge/leandros/$a/APKINDEX.tar.gz"; then
-    tar xzOf /tmp/live.tar.gz APKINDEX | awk '/^P:/{p=substr($0,3)} /^V:/{print p"-"substr($0,3)".apk"}' | while read -r f; do
-      curl -fsSL -o "$D/$f" "$PAGES_URL/edge/leandros/$a/$f"
-    done
-  fi
+  # live tree: every package listed in the current index. Only a 404 means that there is none yet: after any other error the
+  # site would be replaced by the new packages alone
+  code=$(fetch -w '%{http_code}' -o /tmp/live.tar.gz "$PAGES_URL/edge/leandros/$a/APKINDEX.tar.gz") || true
+  case "$code" in
+    200)
+      tar xzOf /tmp/live.tar.gz APKINDEX | awk '/^P:/{p=substr($0,3)} /^V:/{print p"-"substr($0,3)".apk"}' | while read -r f; do
+        fetch -f -o "$D/$f" "$PAGES_URL/edge/leandros/$a/$f"
+      done ;;
+    404) echo "no live index for $a: starting a new one" ;;
+    *) echo "cannot read the live index for $a (HTTP $code): nothing is published"; exit 1 ;;
+  esac
   # a published name-version is immutable (LeandrOS locks pin its sha256; CI rebuilds every package on every push and the
   # rebuild is not bit-identical): keep the live file, add only versions that are not published yet
   # an arch with no new packages (SKIPPED marker) just keeps its live files; the glob guard below tolerates no match

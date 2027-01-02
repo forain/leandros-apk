@@ -53,7 +53,7 @@ jobs:
             pull_request) from="$BASE" ;;
             # push: diff against the commit the live site was last built from, NOT event.before (cancelled
             # pending runs would otherwise lose their publishes); unknown -> rebuild everything
-            *) from=$(curl -fsSL "$PAGES_URL/published-commit.txt" 2>/dev/null | head -1 | tr -dc '0-9a-f') ;;
+            *) from=$(curl -fsSL --retry 6 "$PAGES_URL/published-commit.txt" 2>/dev/null | head -1 | tr -dc '0-9a-f') ;;
           esac
           if [ "$EVENT" != workflow_dispatch ]; then
             if [ -n "$from" ] && [ "${from#0000000}" = "$from" ] && git cat-file -e "$from^{commit}" 2>/dev/null; then
