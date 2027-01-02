@@ -44,7 +44,7 @@ jobs:
           INPUT_PKGS: ${{ inputs.pkgs }}
           PUBLISH: ${{ inputs.publish }}
         run: |
-          # Build only the packages whose directory changed; a change under ci/ or .github/ rebuilds everything.
+          # Build only what changed (rules: ci/plan.sh).
           all=$(ls leandros)
           if [ "$PUBLISH" = true ]; then EVENT=push   # publish dispatch plans exactly like a push
           elif [ -n "$INPUT_PKGS" ]; then EVENT=workflow_dispatch; fi   # explicit package list
@@ -61,12 +61,7 @@ jobs:
             else
               changed=ALL
             fi
-            if [ "$changed" = ALL ] || echo "$changed" | grep -qE '^(ci/|\.github/)'; then
-              sel="$all"
-            else
-              sel=""
-              for p in $all; do echo "$changed" | grep -q "^leandros/$p/" && sel="$sel $p"; done
-            fi
+            sel=$(printf '%s\n' "$changed" | sh ci/plan.sh "$all")
           fi
           pkgs=$(printf '%s\n' $sel | grep . | jq -R . | jq -sc .)
           echo "building: $pkgs"
@@ -130,6 +125,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # version-match rule: every -leandros recipe with an Alpine counterpart carries Alpine edge's version
       - run: python3 -I ci/check-alpine-match.py
+      - run: sh ci/plan-test.sh
       # autoupdate unit tests (version and Alpine revision detection, take-over of Alpine's changes)
       - run: python3 -I ci/autoupdate/tests/test_vercmp.py && python3 -I ci/autoupdate/tests/test_helpers.py && python3 -I ci/autoupdate/tests/test_revision.py
       # generated recipes (kind alpine-follow) equal Alpine's APKBUILD at the pinned aports commit + our delta
